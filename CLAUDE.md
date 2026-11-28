@@ -80,8 +80,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 - **One TV app at a time.** A TV app started from its tile closes the other one;
   otherwise the first hides the second and the controller never reaches it.
 - **Steam counts a tile as running while anything it started is alive**, and then its
-  "Resume" does nothing useful. So the game launcher closes the store launcher when the
-  game exits, and Big Picture is not restarted over a TV app still open on the TV.
+  "Resume" does nothing useful. So the game launcher closes its whole process tree when the
+  game exits (`TileTree`), then the store launcher by name for any part it respawned: by name
+  alone, a helper the store started under another name kept the tile running for hours, and
+  it would not start again. Big Picture is not restarted over a TV app still open on the TV.
 - **Home opens Steam's menu in the most recently started tile still running, not the focused
   one.** With the game's tile started after Kodi's, every menu opened in the game, even behind
   Kodi in front of it, unseen, taking every press. So Home with the tile-started game behind

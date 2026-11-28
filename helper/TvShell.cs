@@ -1530,6 +1530,8 @@ static class Program {
         if (mode == "udp-owners") return Ports.Cli(args);
         if (mode == "cue") return Cue.Cli(args);
         if (mode == "steam-menu") return SteamMenu.Cli(args);
+        if (mode == "tile-tree") return TileTree.Cli(args);
+        if (mode == "close-tree") return TileTree.CloseCli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
         if (mode == "launch") return Launcher.Run();
@@ -1617,6 +1619,9 @@ static class Launcher {
         else Cfg.Log("launch: game exited (" + gameExit + ")");
         // Steam counts the tile as running while anything it started is alive, and the store
         // launcher stays open after the game: left running, the tile is stuck on "Resume".
+        // Closing by name missed the store's helpers with other names (TileTree), so first
+        // everything this launcher started, then by name for any the store respawned.
+        TileTree.CloseDescendants(Process.GetCurrentProcess().Id, "closing what the tile started");
         if (!CloseStoreLauncher("closing store launcher so the tile ends"))
             Cfg.Error("launch: store launcher still running after 10 s, the tile will show Resume");
         return 0;
@@ -1679,6 +1684,100 @@ static class Launcher {
             Process.Start(new ProcessStartInfo(Game.Launcher, Game.LaunchArgs) {
                 UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(Game.Launcher) });
         } catch (Exception ex) { Cfg.Error("launch: cannot start store launcher " + Game.Launcher + ": " + ex.Message); }
+    }
+}
+
+// Steam counts a tile as running while anything it started is alive. Closing the store launcher
+// by its process name left its update helper, a process with another name it had started, alive
+// for hours (2026-11-28 14:26-17:35): Steam listed the game as running beside Kodi, its tile would
+// not start again, and Home's menu went unseen. So the game's tile closes its whole process tree.
+static class TileTree {
+    // Pure. Every process descended from `root`, from parallel arrays of each process's id, parent
+    // id and start time. A child must start no earlier than its parent: Windows reuses a dead
+    // parent's id, and a process that names a reused id as its parent is not the new one's child.
+    public static int[] Descendants(int root, int[] pid, int[] ppid, long[] start) {
+        var startOf = new Dictionary<int, long>();
+        for (int i = 0; i < pid.Length; i++) startOf[pid[i]] = start[i];
+        var found = new List<int>();
+        if (!startOf.ContainsKey(root)) return found.ToArray();
+        var seen = new HashSet<int> { root };
+        var queue = new Queue<int>();
+        queue.Enqueue(root);
+        while (queue.Count > 0) {
+            int p = queue.Dequeue();
+            for (int i = 0; i < pid.Length; i++) {
+                if (ppid[i] != p || start[i] < startOf[p] || !seen.Add(pid[i])) continue;
+                found.Add(pid[i]);
+                queue.Enqueue(pid[i]);
+            }
+        }
+        return found.ToArray();
+    }
+
+    // Kills every process descended from `root`, not `root` itself, and waits up to 5 s for them
+    // to go. Returns how many are left.
+    public static int CloseDescendants(int root, string why) {
+        var pid = new List<int>(); var ppid = new List<int>(); var start = new List<long>();
+        try {
+            using (var q = new System.Management.ManagementObjectSearcher("SELECT ProcessId, ParentProcessId, CreationDate FROM Win32_Process"))
+                foreach (System.Management.ManagementObject o in q.Get()) {
+                    var created = o["CreationDate"] as string;
+                    pid.Add(Convert.ToInt32(o["ProcessId"]));
+                    ppid.Add(Convert.ToInt32(o["ParentProcessId"]));
+                    start.Add(created == null ? 0 : System.Management.ManagementDateTimeConverter.ToDateTime(created).Ticks);
+                }
+        } catch (Exception ex) { Cfg.Warn("launch: cannot list processes to close the tile's: " + ex.Message); return 0; }
+        var ids = Descendants(root, pid.ToArray(), ppid.ToArray(), start.ToArray());
+        if (ids.Length == 0) return 0;
+        var procs = new List<Process>();
+        foreach (var id in ids) { try { procs.Add(Process.GetProcessById(id)); } catch (ArgumentException) { } }
+        Cfg.Log("launch: " + why + " (" + string.Join(", ", procs.Select(Describe)) + ")");
+        // Deepest first, so a parent is not left to start a replacement for a child just closed.
+        for (int i = procs.Count - 1; i >= 0; i--) {
+            try { procs[i].Kill(); }
+            catch (Exception ex) {
+                bool gone;
+                try { gone = procs[i].HasExited; } catch (Exception) { gone = false; }
+                if (!gone) Cfg.Warn("launch: cannot kill " + Describe(procs[i]) + ": " + ex.Message);
+            }
+        }
+        var left = procs.Where(p => { try { return !p.WaitForExit(5000); } catch (Exception) { return false; } }).ToList();
+        if (left.Count > 0)
+            Cfg.Warn("launch: still running after closing what the tile started: " + string.Join(", ", left.Select(Describe)));
+        return left.Count;
+    }
+
+    static string Describe(Process p) {
+        string name;
+        try { name = p.ProcessName; } catch (Exception) { name = "?"; }
+        return name + "[" + p.Id + "]";
+    }
+
+    // `TvShell.exe tile-tree <root> <pid>:<parent>:<start>...`: prints Descendants, comma-separated
+    // and sorted, and exits 0; 254 on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length < 2) return 254;
+        int root;
+        if (!int.TryParse(args[1], out root)) return 254;
+        var pid = new List<int>(); var ppid = new List<int>(); var start = new List<long>();
+        foreach (var a in args.Skip(2)) {
+            var f = a.Split(':');
+            int p, pp; long s;
+            if (f.Length != 3 || !int.TryParse(f[0], out p) || !int.TryParse(f[1], out pp) || !long.TryParse(f[2], out s)) return 254;
+            pid.Add(p); ppid.Add(pp); start.Add(s);
+        }
+        var found = Descendants(root, pid.ToArray(), ppid.ToArray(), start.ToArray());
+        Array.Sort(found);
+        Console.WriteLine(string.Join(",", found));
+        return 0;
+    }
+
+    // `TvShell.exe close-tree <pid>`: CloseDescendants of that process; exits with how many are left,
+    // 254 on bad arguments.
+    public static int CloseCli(string[] args) {
+        int root;
+        if (args.Length != 2 || !int.TryParse(args[1], out root)) return 254;
+        return CloseDescendants(root, "asked to close the tree of " + root);
     }
 }
 
