@@ -89,6 +89,11 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   Kodi in front of it, unseen, taking every press. So Home with the tile-started game behind
   something on the TV raises the game (`SteamMenu`). Read `gamepadoverlay_uid<overlay pid>` in
   Steam's `logs/webhelper.txt` to see which app's menu opened.
+- **The game's Steam keyboard works only while the game's tile is the newest one running.**
+  With Live TV's tile started after the game, every keyboard press after the first opened the
+  keyboard and closed it at once; restarting the game with Kodi open fixed it. Steam decides
+  that, so a TV app's tile started while the game's tile runs logs a WARN and says on the TV
+  to restart the game (`TileOrder`). Start Kodi first, then the game.
 - **Steam switches to the game by focusing the store launcher's window**, the first of the
   tile's process tree, on the desk, not the game's. A press that finds the store launcher
   focused within the last two seconds therefore goes to the game (`PadFocus.Pick`); handing

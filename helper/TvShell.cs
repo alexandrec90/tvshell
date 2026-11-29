@@ -1558,7 +1558,9 @@ static class Program {
         if (mode == "tile-tree") return TileTree.Cli(args);
         if (mode == "new-tv-app") return NewTvApp.Cli(args);
         if (mode == "close-tree") return TileTree.CloseCli(args);
+        if (mode == "tile-order") return TileOrder.Cli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
+        if (mode == "tile-order-notice") return TileOrder.NoticeCli(args);
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
         if (mode == "launch") return Launcher.Run();
         if (mode == "kodi") return KodiLauncher.Run(args.Length > 1 ? args[1].ToLowerInvariant() : "tv");
@@ -1807,6 +1809,56 @@ static class TileTree {
     }
 }
 
+// Steam's on-screen keyboard in the game works only while the game's tile is the most recently
+// started tile still running. On 2026-11-28, with Live TV's tile started after the game, every
+// press of the keyboard button after the first opened the keyboard and closed it again at once;
+// closing Kodi fixed it, starting it again broke it, and restarting the game with Kodi still open
+// fixed it again. Steam decides that, not the helper, so a TV app's tile that starts while the
+// game's tile runs says so on the TV, with what to do. A Kodi restarted after a crash is the same
+// tile and changes nothing, and a tile that only switches an open Kodi's section ends at once.
+static class TileOrder {
+    public const string Text = "Started after the game: the game's Steam keyboard will close itself. Restart the game to fix it.";
+    const int BannerMs = 10000;
+
+    // Pure: whether a TV app's tile starting now (`tileStays`: it keeps running) leaves the game's
+    // tile behind it, by the game or its store launcher running.
+    public static bool Breaks(bool gameRunning, bool storeLauncherRunning, bool tileStays) {
+        return tileStays && (gameRunning || storeLauncherRunning);
+    }
+
+    // At a TV app tile's start: when Breaks, logs a WARN and shows Text on the TV (when there is
+    // one) for ten seconds, without taking focus. Returns whether it warned.
+    public static bool Notice(string tag, bool tileStays) {
+        bool game = Game.Running().Length > 0;
+        bool store = Game.LauncherProcess.Length > 0 && Process.GetProcessesByName(Game.LauncherProcess).Length > 0;
+        if (!Breaks(game, store, tileStays)) return false;
+        Cfg.Warn(tag + "started while the game's tile runs: Steam's keyboard in the game closes itself until the game is started again");
+        var tv = TvDisplay.Find();
+        if (tv == null) return true;
+        var b = tv.Bounds;
+        try {
+            var self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            Process.Start(new ProcessStartInfo(self, string.Format("cue {0} {1} {2} {3} {4} - \"{5}\"",
+                b.X, b.Y, b.Width, b.Height, BannerMs, Text)) { UseShellExecute = false });
+        } catch (Exception ex) { Cfg.Warn(tag + "cannot show the tile-order banner: " + ex.Message); }
+        return true;
+    }
+
+    // `TvShell.exe tile-order <game running 0|1> <store launcher running 0|1> <tile stays 0|1>`:
+    // Breaks; exits 1 when it does, 0 when not, 254 on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length != 4 || args.Skip(1).Any(a => a != "0" && a != "1")) return 254;
+        return Breaks(args[1] == "1", args[2] == "1", args[3] == "1") ? 1 : 0;
+    }
+
+    // `TvShell.exe tile-order-notice <tile stays 0|1>`: Notice against the processes running now and
+    // the game.cfg beside the exe; exits 1 when it warned, 0 when not, 254 on bad arguments.
+    public static int NoticeCli(string[] args) {
+        if (args.Length != 2 || (args[1] != "0" && args[1] != "1")) return 254;
+        return Notice("tile-order-notice: ", args[1] == "1") ? 1 : 0;
+    }
+}
+
 // Steam tiles "Live TV", "Radio", "CBC Radio", "CBC Gem": start Kodi (as our child, so Steam's controller
 // support follows it) and open the right section. If Kodi is already running, just switch section.
 static class KodiLauncher {
@@ -1843,6 +1895,7 @@ static class KodiLauncher {
             started = true;
         }
         Cfg.Log("kodi launcher: " + target + (started ? " (starting Kodi, pid " + kodi.Id + ")" : " (Kodi already running, pid " + kodi.Id + ")"));
+        TileOrder.Notice("kodi launcher: ", started);
         if (!WaitForKodi(60)) { Cfg.Error("kodi launcher: Kodi never answered on its JSON-RPC port 9090 within 60 s"); return 1; }
         Open(target);
         // The helper is the one witness of how Kodi ends (crash log, ERROR); this is the tile's record.
@@ -2055,6 +2108,7 @@ static class BackWhenApp {
         if (Process.GetProcessesByName(ProcessName).Length > 0) { Cfg.Log("backwhen-app launcher: already running"); return 0; }
         var p = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Folder });
         Cfg.Log("backwhen-app launcher: started " + Path.GetFileName(exe));
+        TileOrder.Notice("backwhen-app launcher: ", true);
         try { p.WaitForExit(); } catch { }
         Cfg.Log("backwhen-app launcher: closed");
         return 0;
@@ -2095,6 +2149,7 @@ static class WebAppLauncher {
         Cfg.Hold(browser);
         Directory.CreateDirectory(Cfg.Dir); File.WriteAllText(app.PidFile, browser.Id.ToString());
         Cfg.Log(tag + "chrome browser pid " + browser.Id);
+        TileOrder.Notice(tag, true);
         try { browser.WaitForExit(); } catch (Exception ex) { Cfg.Warn(tag + "cannot wait for Chrome: " + ex.Message); }
         try { File.Delete(app.PidFile); } catch { }
         Cfg.Log(tag + "closed (" + Cfg.ExitOf(browser) + ")");
