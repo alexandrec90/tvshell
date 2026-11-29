@@ -30,9 +30,15 @@ COVERS = (
 
 USAGE = 254
 # Steam's own lines, 2026-11-29 11:31:04: the menu shown in Kodi's overlay (uid40764).
-KODI_SHOWN = "[2026-11-29 11:31:04] gamepadoverlay_uid40764-'SP Overlay': WasHidden 0: (0, 0) 1280x768\n"
-KODI_HIDDEN = "[2026-11-29 11:31:06] gamepadoverlay_uid40764-'SP Overlay': WasHidden 1: (0, 0) 1280x768\n"
-GAME_SHOWN = "[2026-11-28 20:51:50] gamepadoverlay_uid18252-'SP Overlay': WasHidden 0: (0, 0) 1280x768\n"
+KODI_SHOWN = (
+    "[2026-11-29 11:31:04] gamepadoverlay_uid40764-'SP Overlay': WasHidden 0: (0, 0) 1280x768\n"
+)
+KODI_HIDDEN = (
+    "[2026-11-29 11:31:06] gamepadoverlay_uid40764-'SP Overlay': WasHidden 1: (0, 0) 1280x768\n"
+)
+GAME_SHOWN = (
+    "[2026-11-28 20:51:50] gamepadoverlay_uid18252-'SP Overlay': WasHidden 0: (0, 0) 1280x768\n"
+)
 NOISE = "[2026-11-29 11:31:04] MainMenu_uid306-'MainMenu_u': WasHidden 0: (0, 0) 1280x769\n"
 
 
@@ -133,7 +139,8 @@ def test_overlay_shown_unreadable_file(exe, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "args", [(), ("-", "0", "1", "2", "3"), ("-", "x", "1", "2", "3", "4"), ("-", "0", "1", "2", "3", "y")]
+    "args",
+    [(), ("-", "0", "1", "2", "3"), ("-", "x", "1", "2", "3", "4"), ("-", "0", "1", "2", "3", "y")],
 )
 def test_steam_menu_follow_usage(exe, args):
     assert run(exe, "steam-menu-follow", *args)[0] == USAGE
