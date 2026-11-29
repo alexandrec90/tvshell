@@ -46,6 +46,8 @@ def test_found_at_start_then_desk_then_game(exe, args, want):
     assert new_tv_app(exe, *args) == want
 
 
-@pytest.mark.parametrize("args", [(), ("0", "0"), ("0", "0", "0", "0"), ("2", "0", "0"), ("x", "0", "0")])
+@pytest.mark.parametrize(
+    "args", [(), ("0", "0"), ("0", "0", "0", "0"), ("2", "0", "0"), ("x", "0", "0")]
+)
 def test_new_tv_app_usage(exe, args):
     assert new_tv_app(exe, *args) == USAGE
