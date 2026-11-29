@@ -125,7 +125,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   crash after Kodi's own last log line is a close and is not restarted. The crash is
   still an ERROR in the health check. A restarted Kodi, like any TV app the helper finds
   open when it starts (a deploy mid-game), never takes focus from the game (`NewTvApp`):
-  one did, over a game played online.
+  one did, over a game played online. A restarted Kodi's window takes focus by itself before
+  the helper sees it, so the helper remembers whether the game had focus when Kodi's window
+  went, and gives it back to the game, with Kodi behind it, when Kodi returns within 90 s.
 - **The BackWhenTV app reads only the keyboard**, and Steam Input's keyboard bindings did
   not reach its web player's window either, so the helper turns controller presses into
   keys itself (`PadKeys`), only while the app has focus. Its tile keeps Steam's default

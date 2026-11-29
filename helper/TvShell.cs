@@ -715,22 +715,28 @@ static class SteamMenu {
 // Steam's sounds still playing. A Kodi restarted after a crash takes the same path. So focus goes
 // to it only when it really started while this helper ran, the desk is not in use, and the game
 // is not what the TV shows; Kodi then waits behind the game until its tile or a press brings it.
+// That was not enough for a crash restart (2026-11-29 12:09): the restarted Kodi's window takes
+// focus by itself before the helper sees it, so by then the game is neither focused nor on top.
+// So the helper remembers whether the game had focus when the app's window went, and an app back
+// within seconds of that gives focus back to the game.
 static class NewTvApp {
-    public enum Act { Focus = 1, LeaveFoundAtStart = 0, LeaveDesk = 2, LeaveGame = 3 }
-    // Pure. `foundAtStart`: open before this helper started. `gameInFront`: the game's window is
+    public enum Act { Focus = 1, LeaveFoundAtStart = 0, LeaveDesk = 2, LeaveGame = 3, BackToGame = 4 }
+    // Pure. `foundAtStart`: open before this helper started. `backFromGame`: the app's window went
+    // moments ago while the game had focus (a crash restart). `gameInFront`: the game's window is
     // focused or on top on the TV.
-    public static Act Plan(bool foundAtStart, bool focusOnDesk, bool gameInFront) {
+    public static Act Plan(bool foundAtStart, bool backFromGame, bool focusOnDesk, bool gameInFront) {
         if (foundAtStart) return Act.LeaveFoundAtStart;
+        if (backFromGame) return Act.BackToGame;
         if (focusOnDesk) return Act.LeaveDesk;
         if (gameInFront) return Act.LeaveGame;
         return Act.Focus;
     }
-    // `TvShell.exe new-tv-app <found at start 0|1> <focus on desk 0|1> <game in front 0|1>`: exits
-    // with the Act, 254 on bad arguments.
+    // `TvShell.exe new-tv-app <found at start 0|1> <back from game 0|1> <focus on desk 0|1>
+    // <game in front 0|1>`: exits with the Act, 254 on bad arguments.
     public static int Cli(string[] args) {
-        if (args.Length != 4) return 254;
+        if (args.Length != 5) return 254;
         foreach (var b in args.Skip(1)) if (b != "0" && b != "1") return 254;
-        return (int)Plan(args[1] == "1", args[2] == "1", args[3] == "1");
+        return (int)Plan(args[1] == "1", args[2] == "1", args[3] == "1", args[4] == "1");
     }
 }
 
@@ -2910,7 +2916,11 @@ class Helper : Form {
         public string Name, CrashLog, ExitedLine; public Func<IntPtr> Find; public bool Borderless, StopVideoWhenCovered;
         public bool Running, FocusPending, CoveredLogged; public Process Proc;
         public DateTime CoveredSince = DateTime.MinValue; public volatile bool StopChecking;
+        // When its window went, and whether the game had focus then: a crashed Kodi is restarted
+        // by its launcher within seconds, and its new window takes focus by itself.
+        public DateTime GoneAt = DateTime.MinValue; public bool GoneWithGameFocused;
     }
+    static readonly TimeSpan RestartedWithin = TimeSpan.FromSeconds(90);
     static readonly TimeSpan CoveredVideoLimit = TimeSpan.FromSeconds(60);
     readonly List<TvApp> tvApps = new List<TvApp> {
         // Kodi runs windowed (its own monitor switching is unreliable): strip the border and make its
@@ -2977,6 +2987,8 @@ class Helper : Form {
         if (h == IntPtr.Zero) {
             if (a.Running) {
                 a.Running = false;
+                a.GoneAt = DateTime.Now;
+                a.GoneWithGameFocused = gameHwnd != IntPtr.Zero && N.GetForegroundWindow() == gameHwnd;
                 TvAppGone(a);
                 // Not while the game runs: Steam hides Big Picture then, and reopening it would
                 // cover the game. The game's own exit restarts it.
@@ -3015,7 +3027,19 @@ class Helper : Form {
             var mid = new N.POINT { X = tv.Bounds.X + tv.Bounds.Width / 2, Y = tv.Bounds.Y + tv.Bounds.Height / 2 };
             bool gameInFront = gameHwnd != IntPtr.Zero
                 && (N.GetForegroundWindow() == gameHwnd || N.GetAncestor(N.WindowFromPoint(mid), 2) == gameHwnd);
-            switch (NewTvApp.Plan(foundAtStart, FocusIsOnDesk(), gameInFront)) {
+            bool backFromGame = a.GoneWithGameFocused && DateTime.Now - a.GoneAt < RestartedWithin && gameHwnd != IntPtr.Zero;
+            a.GoneWithGameFocused = false;
+            switch (NewTvApp.Plan(foundAtStart, backFromGame, FocusIsOnDesk(), gameInFront)) {
+                case NewTvApp.Act.BackToGame: {
+                    // Regression (2026-11-29 12:09): Kodi crashed behind the game being played,
+                    // its launcher restarted it, its new window took focus, and the helper then
+                    // confirmed it. The game gets focus back and Kodi goes behind it.
+                    N.SetWindowPos(h, gameHwnd, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE*/);
+                    bool back = N.Focus(gameHwnd);
+                    Cfg.Log(a.Name + " came back while the game was being played -> " + (back ? "focus back to the game, " + a.Name + " behind it"
+                        : "could not focus the game (focus stays with " + Describe(N.GetForegroundWindow()) + ")"));
+                    break;
+                }
                 case NewTvApp.Act.Focus:
                     if (N.Focus(h)) Cfg.Log("focused newly started " + a.Name);
                     else Cfg.Warn("Windows refused to focus newly started " + a.Name + " (focus stays with " + Describe(N.GetForegroundWindow()) + ")");
