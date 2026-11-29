@@ -35,7 +35,8 @@ def test_the_command_runs_devkits_local_pass_for_this_project_now(exe):
     done = run(exe, "mark-fix", r"C:\dev\devkit")
     assert done.returncode == 0
     program, arguments = done.stdout.splitlines()
-    assert program == "pythonw"
+    # Regression (2026-11-29 11:31): pythonw is not on this PC's PATH, so the mark sent no one.
+    assert program == "python"
     assert arguments == '"C:\\dev\\devkit\\scripts\\e2e-pass.py" run --no-wait tvshell'
 
 

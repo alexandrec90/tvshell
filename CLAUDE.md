@@ -84,12 +84,14 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   game exits (`TileTree`), then the store launcher by name for any part it respawned: by name
   alone, a helper the store started under another name kept the tile running for hours, and
   it would not start again. Big Picture is not restarted over a TV app still open on the TV.
-- **Home opens Steam's menu in the most recently started tile still running, not the focused
-  one.** With the game's tile started after Kodi's, every menu opened in the game, even behind
-  Kodi in front of it, unseen, taking every press. So Home with the tile-started game behind
-  something on the TV raises the game (`SteamMenu`), and focuses it when raising alone does not
-  bring it over a focused Kodi (Windows refused the raise sixteen times in a row). Read `gamepadoverlay_uid<overlay pid>` in
-  Steam's `logs/webhelper.txt` to see which app's menu opened.
+- **Where Home opens Steam's menu cannot be predicted, so the helper reads it.** It is not the
+  focused app: with the game's tile started after Kodi's, the menu opened in the game behind
+  Kodi, unseen. It is not always the newest tile either: once Live TV had been chosen in that
+  menu, it opened in Kodi, and a helper that focused the game on that guess left the menu on
+  screen with nothing reaching it. So after Home the helper watches Steam's
+  `logs/webhelper.txt` for `gamepadoverlay_uid<overlay pid>-'SP Overlay': WasHidden 0`, takes
+  the app that overlay serves from its `-pid` argument, and focuses that app's window on the TV
+  (`SteamMenu.Follow`).
 - **The game's Steam keyboard works only while the game's tile is the newest one running.**
   With Live TV's tile started after the game, every keyboard press after the first opened the
   keyboard and closed it at once; restarting the game with Kodi open fixed it. Steam decides
