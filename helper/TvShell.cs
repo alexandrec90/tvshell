@@ -1218,6 +1218,52 @@ static class Mark {
     }
 }
 
+// A mark sends a fixer at once. Its ERROR used to wait for devkit's local end-to-end run, which
+// starts only once the PC has been idle, and the owner asked for a fix the moment a problem is
+// marked. So the mark starts that run now (`e2e-pass.py run --no-wait`): the health check turns red
+// on the mark's ERROR, and devkit's fix trigger sends a fixer at a red local run within minutes,
+// through its own ledger, budget and dedupe. The helper starts nothing else and decides nothing
+// about the fix. Without DEVKIT_DIR the mark waits for the scheduled run, as before.
+static class MarkFix {
+    public const string Project = "tvshell";
+
+    // Pure: the program and arguments that start the run, or null without a devkit checkout.
+    public static string[] Command(string devkitDir) {
+        if (string.IsNullOrWhiteSpace(devkitDir)) return null;
+        var script = Path.Combine(devkitDir.Trim(), "scripts", "e2e-pass.py");
+        return new[] { "pythonw", "\"" + script + "\" run --no-wait " + Project };
+    }
+
+    // Starts the run without waiting or showing a window; logs what it did. True when it started.
+    public static bool Start() {
+        var cmd = Command(Environment.GetEnvironmentVariable("DEVKIT_DIR"));
+        if (cmd == null) { Cfg.Warn("mark: DEVKIT_DIR is not set, so no fixer is sent now; the scheduled run will see it"); return false; }
+        try {
+            var p = Process.Start(new ProcessStartInfo(cmd[0], cmd[1]) { UseShellExecute = false, CreateNoWindow = true });
+            Cfg.Log("mark: started devkit's local run for " + Project + " (pid " + p.Id + "), which sends a fixer at the mark");
+            return true;
+        } catch (Exception ex) { Cfg.Warn("mark: cannot start devkit's local run (" + cmd[0] + " " + cmd[1] + "): " + ex.Message); return false; }
+    }
+
+    // `TvShell.exe mark-fix-start`: Start against this process's DEVKIT_DIR; exits 0 when the run
+    // started, 1 when not, 254 on bad arguments.
+    public static int StartCli(string[] args) {
+        if (args.Length != 1) return 254;
+        return Start() ? 0 : 1;
+    }
+
+    // `TvShell.exe mark-fix <devkit dir>`: prints Command's program and arguments on two lines and
+    // exits 0, or exits 1 when it is null; 254 on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length != 2) return 254;
+        var cmd = Command(args[1]);
+        if (cmd == null) return 1;
+        Console.WriteLine(cmd[0]);
+        Console.WriteLine(cmd[1]);
+        return 0;
+    }
+}
+
 // That a mark was taken, where the person is: a chime and a banner across the top of the TV for a
 // few seconds. Without them, holding Minus and Plus did nothing anyone could see, and the person
 // could not tell a mark taken from one missed. The banner never takes focus (the controller must
@@ -1559,6 +1605,8 @@ static class Program {
         if (mode == "new-tv-app") return NewTvApp.Cli(args);
         if (mode == "close-tree") return TileTree.CloseCli(args);
         if (mode == "tile-order") return TileOrder.Cli(args);
+        if (mode == "mark-fix") return MarkFix.Cli(args);
+        if (mode == "mark-fix-start") return MarkFix.StartCli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "tile-order-notice") return TileOrder.NoticeCli(args);
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
@@ -3012,6 +3060,7 @@ class Helper : Form {
                 var dest = Mark.Now(Mark.Dir, Shots.Dir, Mark.ShotsKept, Mark.Tail, why,
                     new[] { Trace.Old, Trace.Current, Cfg.LogFile, Cfg.KodiLog }, tvNow == null ? Rectangle.Empty : tvNow.Bounds);
                 Cfg.Error("problem marked on the TV (" + why + "): the screenshots and the last of the trace and logs are in " + dest);
+                MarkFix.Start();
                 // The cue: a chime, and the banner where the person is - the TV for the
                 // controller, the desk for the tray menu.
                 if (!Cue.Sound(Cue.Chime)) Cfg.Warn("mark taken, but its chime could not play (" + Cue.Chime + ")");
