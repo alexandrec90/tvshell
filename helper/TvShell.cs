@@ -617,6 +617,31 @@ static class SteamMenu {
     }
 }
 
+// Whether a TV app the helper has just found takes focus. It used to whenever the desk did not
+// have it, and on 2026-11-28 18:00:43 a freshly installed helper found the Kodi that had run since
+// 17:35 and focused it over the game being played online: four seconds of presses into Kodi, with
+// Steam's sounds still playing. A Kodi restarted after a crash takes the same path. So focus goes
+// to it only when it really started while this helper ran, the desk is not in use, and the game
+// is not what the TV shows; Kodi then waits behind the game until its tile or a press brings it.
+static class NewTvApp {
+    public enum Act { Focus = 1, LeaveFoundAtStart = 0, LeaveDesk = 2, LeaveGame = 3 }
+    // Pure. `foundAtStart`: open before this helper started. `gameInFront`: the game's window is
+    // focused or on top on the TV.
+    public static Act Plan(bool foundAtStart, bool focusOnDesk, bool gameInFront) {
+        if (foundAtStart) return Act.LeaveFoundAtStart;
+        if (focusOnDesk) return Act.LeaveDesk;
+        if (gameInFront) return Act.LeaveGame;
+        return Act.Focus;
+    }
+    // `TvShell.exe new-tv-app <found at start 0|1> <focus on desk 0|1> <game in front 0|1>`: exits
+    // with the Act, 254 on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length != 4) return 254;
+        foreach (var b in args.Skip(1)) if (b != "0" && b != "1") return 254;
+        return (int)Plan(args[1] == "1", args[2] == "1", args[3] == "1");
+    }
+}
+
 // What a controller press does to focus. The helper only ever takes focus from the desk display:
 // a press with focus on the TV is the TV's own (at most Uncovered), and a press while no window
 // has focus is one that lands mid-switch. Steam's overlay switching from the game to a TV app is
@@ -1531,6 +1556,7 @@ static class Program {
         if (mode == "cue") return Cue.Cli(args);
         if (mode == "steam-menu") return SteamMenu.Cli(args);
         if (mode == "tile-tree") return TileTree.Cli(args);
+        if (mode == "new-tv-app") return NewTvApp.Cli(args);
         if (mode == "close-tree") return TileTree.CloseCli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
@@ -2774,9 +2800,11 @@ class Helper : Form {
             }
             return;
         }
+        bool foundAtStart = false;
         if (!a.Running) {
             a.Running = true; focusBpUntil = DateTime.MinValue; bpRestartAt = DateTime.MinValue; bpReopenAt = DateTime.MinValue;
             a.FocusPending = true;
+            foundAtStart = !tvAppsSeen;
             uint pid; N.GetWindowThreadProcessId(h, out pid);
             try { a.Proc = Process.GetProcessById((int)pid); } catch { a.Proc = null; }
             bool held = Cfg.Hold(a.Proc);
@@ -2799,10 +2827,24 @@ class Helper : Form {
         // Just started: put it in front once (Steam can leave Big Picture over it).
         if (a.FocusPending) {
             a.FocusPending = false;
-            if (!FocusIsOnDesk()) {
-                if (N.Focus(h)) Cfg.Log("focused newly started " + a.Name);
-                else Cfg.Warn("Windows refused to focus newly started " + a.Name + " (focus stays with " + Describe(N.GetForegroundWindow()) + ")");
-            } else Cfg.Log(a.Name + " started while the desk has focus -> left unfocused");
+            var mid = new N.POINT { X = tv.Bounds.X + tv.Bounds.Width / 2, Y = tv.Bounds.Y + tv.Bounds.Height / 2 };
+            bool gameInFront = gameHwnd != IntPtr.Zero
+                && (N.GetForegroundWindow() == gameHwnd || N.GetAncestor(N.WindowFromPoint(mid), 2) == gameHwnd);
+            switch (NewTvApp.Plan(foundAtStart, FocusIsOnDesk(), gameInFront)) {
+                case NewTvApp.Act.Focus:
+                    if (N.Focus(h)) Cfg.Log("focused newly started " + a.Name);
+                    else Cfg.Warn("Windows refused to focus newly started " + a.Name + " (focus stays with " + Describe(N.GetForegroundWindow()) + ")");
+                    break;
+                case NewTvApp.Act.LeaveFoundAtStart: Cfg.Log(a.Name + " was already open when the helper started -> focus left where it is"); break;
+                case NewTvApp.Act.LeaveDesk: Cfg.Log(a.Name + " started while the desk has focus -> left unfocused"); break;
+                case NewTvApp.Act.LeaveGame:
+                    // Its first window can land on top without focus: the game would have the
+                    // controller with Kodi drawn over it. Behind the game, without activating.
+                    if (N.GetAncestor(N.WindowFromPoint(mid), 2) == h)
+                        N.SetWindowPos(h, gameHwnd, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE*/);
+                    Cfg.Log(a.Name + " started while the game is in front on the TV -> left behind the game");
+                    break;
+            }
         }
         // Nothing (e.g. Big Picture) may sit on top of it on the TV - except Steam's menu while you use it,
         // and the game: a game on the TV is what the controller is for, and raising the app over
