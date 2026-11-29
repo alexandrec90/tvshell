@@ -2485,8 +2485,16 @@ class Helper : Form {
                 if (SteamMenu.RaiseGame(fromTile, gameScreen == "tv", homeTop, homeGame)) {
                     N.SetWindowPos(homeGame, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE, HWND_TOP*/);
                     bool shown = N.GetAncestor(N.WindowFromPoint(homeCentre), 2) == homeGame;
-                    Cfg.Log("Home with the game's tile running behind " + Describe(homeTop) + " -> " + (shown ? "raised the game" : "could not raise the game") + ", where Steam opens its menu");
-                    Trace.Write("home", (shown ? "raised the game 0x" : "could not raise the game 0x") + homeGame.ToInt64().ToString("X") + " over " + TvView.Who(homeTop, tvBounds));
+                    // Raising alone does not take over a focused window: on 2026-11-28 20:51-20:52
+                    // sixteen Home presses left the game behind a focused Kodi, every menu unseen.
+                    // Then the game gets focus too, which is where Steam's menu takes the presses.
+                    string how = shown ? "raised the game" : "could not raise the game";
+                    if (!shown && N.Focus(homeGame)) {
+                        shown = N.GetAncestor(N.WindowFromPoint(homeCentre), 2) == homeGame;
+                        how = shown ? "focused the game" : "focused the game, still not on top";
+                    } else if (!shown) how += " nor focus it";
+                    Cfg.Log("Home with the game's tile running behind " + Describe(homeTop) + " -> " + how + ", where Steam opens its menu");
+                    Trace.Write("home", how + " 0x" + homeGame.ToInt64().ToString("X") + " over " + TvView.Who(homeTop, tvBounds));
                 } else {
                     Trace.Write("home", "left: " + (homeGame == IntPtr.Zero ? "no game window" : homeTop == homeGame ? "the game is in front already"
                         : gameScreen != "tv" ? "the game is on the desk" : "the game was not started by its tile") + "; on top " + TvView.Who(homeTop, tvBounds));
