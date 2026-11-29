@@ -52,7 +52,9 @@ def test_breaks_only_when_a_tile_that_stays_starts_behind_the_game(exe, args, wa
     assert run(exe, "tile-order", *args) == want, why
 
 
-@pytest.mark.parametrize("args", [(), ("1", "1"), ("1", "1", "1", "1"), ("2", "0", "1"), ("x", "0", "1")])
+@pytest.mark.parametrize(
+    "args", [(), ("1", "1"), ("1", "1", "1", "1"), ("2", "0", "1"), ("x", "0", "1")]
+)
 def test_tile_order_usage(exe, args):
     assert run(exe, "tile-order", *args) == USAGE
 
