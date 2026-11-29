@@ -87,7 +87,8 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 - **Home opens Steam's menu in the most recently started tile still running, not the focused
   one.** With the game's tile started after Kodi's, every menu opened in the game, even behind
   Kodi in front of it, unseen, taking every press. So Home with the tile-started game behind
-  something on the TV raises the game (`SteamMenu`). Read `gamepadoverlay_uid<overlay pid>` in
+  something on the TV raises the game (`SteamMenu`), and focuses it when raising alone does not
+  bring it over a focused Kodi (Windows refused the raise sixteen times in a row). Read `gamepadoverlay_uid<overlay pid>` in
   Steam's `logs/webhelper.txt` to see which app's menu opened.
 - **The game's Steam keyboard works only while the game's tile is the newest one running.**
   With Live TV's tile started after the game, every keyboard press after the first opened the
