@@ -602,18 +602,110 @@ static class Uncovered {
 // So Home with the game's tile running and something else in front on the TV raises the game,
 // without activating it: Steam's menu then shows, and Steam takes focus for it itself.
 static class SteamMenu {
-    // Pure. `gameFromTile`: the game was started by its Steam tile, so Steam's menu opens in it.
-    public static bool RaiseGame(bool gameFromTile, bool gameOnTv, IntPtr top, IntPtr game) {
-        return gameFromTile && gameOnTv && game != IntPtr.Zero && top != game;
+    // Where Steam opens its menu cannot be predicted. On 2026-11-28 20:51 it opened in the game,
+    // the newest tile, behind a Kodi in front; on 2026-11-29 11:31, after Live TV had been chosen in
+    // that menu, it opened in Kodi, and the helper, sure it was the game, focused the game: the
+    // menu showed with nothing reaching it. So after Home the helper reads Steam's own answer,
+    // the overlay webhelper.txt says it showed, and gives focus to the app that overlay serves.
+
+    static readonly System.Text.RegularExpressions.Regex Shown =
+        new System.Text.RegularExpressions.Regex(@"gamepadoverlay_uid(\d+)-'SP Overlay': WasHidden ([01])");
+    static readonly System.Text.RegularExpressions.Regex TargetArg =
+        new System.Text.RegularExpressions.Regex(@"(?:^|\s)-pid\s+(\d+)");
+
+    // Pure: the overlay process `text` (Steam's webhelper.txt written since the press) last
+    // showed, or 0 when its last overlay line hid one or there is none.
+    public static int ShownOverlay(string text) {
+        System.Text.RegularExpressions.Match last = null;
+        foreach (System.Text.RegularExpressions.Match m in Shown.Matches(text ?? "")) last = m;
+        return last != null && last.Groups[2].Value == "0" ? int.Parse(last.Groups[1].Value) : 0;
     }
-    // `TvShell.exe steam-menu <from tile 0|1> <on tv 0|1> <top> <game>`: exits 1 to raise the game,
-    // 0 to leave it, 254 on bad arguments (0 is no window).
-    public static int Cli(string[] args) {
-        if (args.Length != 5) return 254;
-        foreach (var b in args.Skip(1).Take(2)) if (b != "0" && b != "1") return 254;
-        long top, game;
-        if (!long.TryParse(args[3], out top) || !long.TryParse(args[4], out game)) return 254;
-        return RaiseGame(args[1] == "1", args[2] == "1", new IntPtr(top), new IntPtr(game)) ? 1 : 0;
+
+    // Pure: the app process a gameoverlayui command line draws over (`-pid <n>`), or 0.
+    public static int OverlayTarget(string commandLine) {
+        var m = TargetArg.Match(commandLine ?? "");
+        int pid;
+        return m.Success && int.TryParse(m.Groups[1].Value, out pid) ? pid : 0;
+    }
+
+    // Home went down with focus on the TV: for two seconds, watch Steam's log (`log`, null for
+    // Steam's own webhelper.txt) past `from` (-1: its length now) for the overlay it shows, and
+    // focus that app's window on the TV when it is not focused already. Off the caller's thread
+    // unless `wait`; traces what it found either way and returns that, or null when queued.
+    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false) {
+        if (log == null) {
+            try {
+                var dir = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
+                if (!string.IsNullOrEmpty(dir)) log = Path.Combine(dir.Replace('/', '\\'), "logs", "webhelper.txt");
+            } catch (Exception) { }
+        }
+        if (from < 0) { try { from = new FileInfo(log).Length; } catch (Exception) { from = -1; } }
+        if (log == null || from < 0) { Trace.Write("home", "left: Steam's webhelper.txt not found"); return "left: Steam's webhelper.txt not found"; }
+        Func<string> work = () => {
+            string said;
+            try {
+                int overlay = 0;
+                for (int i = 0; i < 20 && overlay == 0; i++) {
+                    Thread.Sleep(100);
+                    using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                        if (s.Length <= from) continue;
+                        s.Seek(from, SeekOrigin.Begin);
+                        using (var r = new StreamReader(s)) overlay = ShownOverlay(r.ReadToEnd());
+                    }
+                }
+                int app = 0;
+                if (overlay != 0) {
+                    using (var q = new System.Management.ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + overlay))
+                        foreach (System.Management.ManagementObject o in q.Get()) app = OverlayTarget(o["CommandLine"] as string);
+                }
+                var w = app == 0 ? IntPtr.Zero : N.WindowsOf(p => p == (uint)app, t => t.Length > 0).FirstOrDefault(h => {
+                    N.RECT r;
+                    return N.GetWindowRect(h, out r) && tv.Contains((r.L + r.R) / 2, (r.T + r.B) / 2);
+                });
+                if (overlay == 0) said = "left: Steam showed no overlay within 2 s (a menu closing)";
+                else if (w == IntPtr.Zero) said = "left: Steam's menu is in overlay " + overlay + " for pid " + app + ", which has no window on the TV";
+                else if (N.GetForegroundWindow() == w) said = "left: Steam's menu is in " + TvView.Who(w, tv) + ", which has focus";
+                else {
+                    bool ok = N.Focus(w);
+                    said = (ok ? "focused " : "could not focus ") + TvView.Who(w, tv) + ", where Steam showed its menu (overlay " + overlay + ")";
+                    Cfg.Log("Home: Steam opened its menu in " + TvView.Who(w, tv) + " (overlay " + overlay + ") -> " + (ok ? "focused it" : "could not focus it") + ", so the menu takes the presses");
+                }
+            } catch (Exception ex) { said = "left: following Steam's menu failed: " + ex.Message; Cfg.Warn("Home: " + said); }
+            Trace.Write("home", said);
+            return said;
+        };
+        if (wait) return work();
+        ThreadPool.QueueUserWorkItem(_ => work());
+        return null;
+    }
+
+    // `TvShell.exe steam-menu-follow <log|-> <from> <x> <y> <w> <h>`: Follow on that log ("-":
+    // Steam's) from that offset (-1: its end), waiting; prints what it did, exits 0; 254 on bad
+    // arguments.
+    public static int FollowCli(string[] args) {
+        if (args.Length != 7) return 254;
+        long from; int[] r;
+        if (!long.TryParse(args[2], out from)) return 254;
+        try { r = args.Skip(3).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
+        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true));
+        return 0;
+    }
+
+    // `TvShell.exe steam-overlay-shown <file>`: prints ShownOverlay of that file's text, exits 0;
+    // 254 on bad arguments or an unreadable file.
+    public static int ShownCli(string[] args) {
+        if (args.Length != 2) return 254;
+        string text;
+        try { text = File.ReadAllText(args[1]); } catch (Exception) { return 254; }
+        Console.WriteLine(ShownOverlay(text));
+        return 0;
+    }
+
+    // `TvShell.exe steam-overlay-target <command line>`: prints OverlayTarget, exits 0; 254 on bad arguments.
+    public static int TargetCli(string[] args) {
+        if (args.Length != 2) return 254;
+        Console.WriteLine(OverlayTarget(args[1]));
+        return 0;
     }
 }
 
@@ -1231,7 +1323,9 @@ static class MarkFix {
     public static string[] Command(string devkitDir) {
         if (string.IsNullOrWhiteSpace(devkitDir)) return null;
         var script = Path.Combine(devkitDir.Trim(), "scripts", "e2e-pass.py");
-        return new[] { "pythonw", "\"" + script + "\" run --no-wait " + Project };
+        // `python`, started without a window: this PC has no pythonw on its PATH (2026-11-29 11:31,
+        // "The system cannot find the file specified", and the mark sent no one).
+        return new[] { "python", "\"" + script + "\" run --no-wait " + Project };
     }
 
     // Starts the run without waiting or showing a window; logs what it did. True when it started.
@@ -1600,7 +1694,9 @@ static class Program {
         if (mode == "mark") return Mark.Cli(args);
         if (mode == "udp-owners") return Ports.Cli(args);
         if (mode == "cue") return Cue.Cli(args);
-        if (mode == "steam-menu") return SteamMenu.Cli(args);
+        if (mode == "steam-overlay-shown") return SteamMenu.ShownCli(args);
+        if (mode == "steam-overlay-target") return SteamMenu.TargetCli(args);
+        if (mode == "steam-menu-follow") return SteamMenu.FollowCli(args);
         if (mode == "tile-tree") return TileTree.Cli(args);
         if (mode == "new-tv-app") return NewTvApp.Cli(args);
         if (mode == "close-tree") return TileTree.CloseCli(args);
@@ -2525,29 +2621,7 @@ class Helper : Form {
             // Home going down: Steam opens its menu in the most recently started tile (SteamMenu).
             // Only with focus on the TV: with the desk focused Steam is not reading the controller.
             bool home = held.Split('+').Contains("Home");
-            if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv()) {
-                var homeGame = GameWindow();
-                var homeCentre = new N.POINT { X = tvBounds.X + tvBounds.Width / 2, Y = tvBounds.Y + tvBounds.Height / 2 };
-                var homeTop = N.GetAncestor(N.WindowFromPoint(homeCentre), 2);
-                bool fromTile = homeGame != IntPtr.Zero && homeTop != homeGame && Launcher.TileLauncherRunning();   // lists processes: only when it can matter
-                if (SteamMenu.RaiseGame(fromTile, gameScreen == "tv", homeTop, homeGame)) {
-                    N.SetWindowPos(homeGame, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE, HWND_TOP*/);
-                    bool shown = N.GetAncestor(N.WindowFromPoint(homeCentre), 2) == homeGame;
-                    // Raising alone does not take over a focused window: on 2026-11-28 20:51-20:52
-                    // sixteen Home presses left the game behind a focused Kodi, every menu unseen.
-                    // Then the game gets focus too, which is where Steam's menu takes the presses.
-                    string how = shown ? "raised the game" : "could not raise the game";
-                    if (!shown && N.Focus(homeGame)) {
-                        shown = N.GetAncestor(N.WindowFromPoint(homeCentre), 2) == homeGame;
-                        how = shown ? "focused the game" : "focused the game, still not on top";
-                    } else if (!shown) how += " nor focus it";
-                    Cfg.Log("Home with the game's tile running behind " + Describe(homeTop) + " -> " + how + ", where Steam opens its menu");
-                    Trace.Write("home", how + " 0x" + homeGame.ToInt64().ToString("X") + " over " + TvView.Who(homeTop, tvBounds));
-                } else {
-                    Trace.Write("home", "left: " + (homeGame == IntPtr.Zero ? "no game window" : homeTop == homeGame ? "the game is in front already"
-                        : gameScreen != "tv" ? "the game is on the desk" : "the game was not started by its tile") + "; on top " + TvView.Who(homeTop, tvBounds));
-                }
-            }
+            if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv()) SteamMenu.Follow(tvBounds);
             homeHeld = home;
         }
         bool asKeys = PadToKeys(rep);
