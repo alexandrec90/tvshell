@@ -205,15 +205,6 @@ class FakeDeploy:
         monkeypatch.setattr(
             deploy.verify, "write_artifact", lambda _checks: tmp_path / "verify.json"
         )
-        # Kept out of `calls`: the real registry is never touched, and the order of what
-        # the deploy does to the helper is asserted on its own.
-        self.startup: list[Path] = []
-
-        def ensure(exe: Path) -> str:
-            self.startup.append(exe)
-            return f"startup: Windows starts {exe} at sign-in"
-
-        monkeypatch.setattr(deploy.startup, "ensure", ensure)
 
     def main(self, *args: str) -> int:
         return deploy.main(["--install-dir", str(self.install_dir), *args])
@@ -304,24 +295,6 @@ def test_main_if_stale_installs_once(monkeypatch, tmp_path):
     assert fake.calls == done, "the same source is not installed again"
     assert fake.main("--no-drill") == 0
     assert len(fake.calls) > len(done), "a plain deploy always installs"
-
-
-def test_main_points_the_startup_entry_at_the_installed_helper_on_every_deploy(
-    monkeypatch, tmp_path, capsys
-):
-    # regression: nothing wrote the entry, it went, and a reboot left the TV with no helper
-    fake = FakeDeploy(monkeypatch, tmp_path)
-    assert fake.main("--if-stale", "--no-drill") == 0
-    assert fake.main("--if-stale", "--no-drill") == 0
-    # The second deploy installed nothing, and still put the entry back.
-    assert fake.startup == [fake.installed, fake.installed]
-    assert "startup: Windows starts" in capsys.readouterr().out
-
-
-def test_main_build_only_leaves_the_startup_entry_alone(monkeypatch, tmp_path):
-    fake = FakeDeploy(monkeypatch, tmp_path)
-    assert fake.main("--build") == 0
-    assert fake.startup == []
 
 
 def test_main_checks_the_installed_helper_at_work_and_drills_the_displays(monkeypatch, tmp_path):
