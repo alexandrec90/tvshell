@@ -28,7 +28,10 @@ code, tests, docs or commit messages.
 The repository is the **source**. What runs is installed outside it, in
 `tiles.INSTALL_DIR` (`~/TvShell`): Windows startup (HKCU `Run` value `TvShell`), every
 Steam tile and the desktop shortcut point at `~/TvShell/TvShell.exe`, so a checkout can
-move or be deleted without breaking the TV. `python -m tvshell.deploy` builds the helper
+move or be deleted without breaking the TV. Every deploy writes that `Run` value
+(`tvshell/startup.py`), and `verify` reports it missing, pointing elsewhere or switched off
+in Task Manager: it had only ever been set by hand, it went, and a reboot left the TV with
+no helper and nothing saying so. `python -m tvshell.deploy` builds the helper
 from `helper/` and swaps it in; a launcher still running from the old exe (a game or
 Kodi in progress) keeps running. A deploy from a branch puts back a helper without what
 other branches merged, so devkit's scheduled job installs `origin/main`'s helper through
@@ -282,7 +285,7 @@ here is a fork that will disagree with it the first time either is edited.
   `direct` in `.devkit.toml` (merge first, checks after). Do not add a step that
   refuses an install or a merge on a red test. After the install the deploy runs
   `tvshell/verify.py` against the installed helper: it is running, the desk is the
-  primary display, no ERROR since it started, and the **display drill**, which makes
+  primary display, Windows starts it at sign-in, no ERROR since it started, and the **display drill**, which makes
   the TV primary for real and requires the running helper to restore the exact layout.
   A red is exit 1 with the new helper in place, and the next thing to fix. The `helper`
   job in `.github/workflows/pr-gate.yml` runs the same tests on a Windows runner for a
