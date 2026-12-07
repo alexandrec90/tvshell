@@ -10,7 +10,8 @@ install; the tests run beside it and say afterwards what the fix broke.
    directory and the background helper restarted. A running exe cannot be overwritten on
    Windows but can be renamed, so the old one is moved aside first; a launcher still
    running from it (a game or Kodi in progress) keeps running and is left alone -- only
-   the helper itself is restarted.
+   the helper itself is restarted. Every deploy, ``--if-stale`` with nothing to install
+   included, also points Windows' startup entry at the installed exe (``tvshell.startup``).
 4. **Verify** (``tvshell.verify``), once the tests are done: the installed helper is judged
    on this PC as it runs, including the display drill, which makes the TV the primary
    display for real and requires the helper to undo it. Both screens flicker for a few
@@ -41,7 +42,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tvshell import verify
+from tvshell import startup, verify
 from tvshell.processes import LAUNCHER_ARGS, helper_pids, is_launcher, running_tvshell
 from tvshell.tiles import INSTALL_DIR
 
@@ -239,12 +240,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.if_stale and not is_stale(args.install_dir, SOURCE):
-        print("the installed helper is this source, nothing to do")
-        return 0
     if args.build:
         build(REPO / "logs" / "TvShell.exe")
         print(f"built {REPO / 'logs' / 'TvShell.exe'}")
+        return 0
+    # Every deploy, an up-to-date one too: without this entry a reboot leaves the TV with
+    # no helper, and nothing else ever wrote it.
+    print(startup.ensure(args.install_dir / "TvShell.exe"), flush=True)
+    if args.if_stale and not is_stale(args.install_dir, SOURCE):
+        print("the installed helper is this source, nothing to do")
         return 0
     # Built and judged away from the install directory, so the tests never run a helper
     # that has the real game.cfg and tv.cfg beside it.

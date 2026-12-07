@@ -6,6 +6,8 @@ check reads live state and is one line of the answer:
 - ``helper``: a tray helper is running.
 - ``displays``: the desk is the primary display, not the TV (``TvShell.exe desk-primary
   check``, read-only).
+- ``startup``: Windows starts the installed helper at sign-in (``tvshell.startup``);
+  without it a reboot leaves the TV with no helper.
 - ``errors``: the helper has logged no ERROR since it started.
 - ``drill`` (with ``--drill``; the deploy runs it): the fault for real. The TV is made
   the primary display, as a bad boot leaves it, and the running helper must put the desk
@@ -26,10 +28,10 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from tvshell import health, processes
+from tvshell import health, processes, startup
 from tvshell.tiles import INSTALL_DIR
 
 REPO = Path(__file__).resolve().parent.parent
@@ -122,6 +124,12 @@ def drill_check(
     return Check("drill", True, f"{said}; displays as before: {after}")
 
 
+def startup_check(exe: Path, registry: startup.Registry) -> Check:
+    """Windows starts `exe` at the next sign-in. Read-only."""
+    ok, detail = startup.check(exe, registry)
+    return Check("startup", ok, detail)
+
+
 def log_since(start: _dt.datetime) -> Sequence[health.Entry]:
     """The helper's own log from `start` on."""
     return health.read_entries(health.LOG_DIR, start)
@@ -138,6 +146,7 @@ class Pc:
     runner: Run = run_exe
     entries: Callable[[_dt.datetime], Sequence[health.Entry]] = log_since
     sleep: Callable[[float], None] = time.sleep
+    registry: startup.Registry = field(default_factory=startup.Registry)
 
 
 def run(
@@ -154,6 +163,8 @@ def run(
     # Only with a helper to do the undoing, and from a layout that is right to begin with.
     if drill and all(c.ok for c in checks):
         checks.append(drill_check(exe, pc.runner, pc.sleep))
+    # After the drill's condition: a missing startup entry is no reason to skip the drill.
+    checks.append(startup_check(exe, pc.registry))
     # Last, so an ERROR the drill provoked is counted.
     checks.append(errors_check(pc.entries(since)))
     return checks
