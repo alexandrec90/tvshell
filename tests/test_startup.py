@@ -64,7 +64,9 @@ def test_ensure_leaves_a_right_entry_unwritten():
 
 def test_ensure_leaves_task_managers_choice_alone():
     # switching it off in Task Manager is someone's decision; verify reports it instead
-    hkcu = FakeHkcu({(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): OFF})
+    hkcu = FakeHkcu(
+        {(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): OFF}
+    )
     startup.ensure(EXE, hkcu.registry())
     assert hkcu.writes == []
     assert hkcu.values[(startup.APPROVED_KEY, "TvShell")] == OFF
@@ -92,7 +94,9 @@ def test_check_passes_with_the_entry_in_place():
 
 
 def test_check_passes_with_task_manager_saying_on():
-    hkcu = FakeHkcu({(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): ON})
+    hkcu = FakeHkcu(
+        {(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): ON}
+    )
     assert startup.check(EXE, hkcu.registry())[0]
 
 
@@ -107,7 +111,9 @@ def test_check_fails_on_an_entry_that_starts_something_else():
 
 
 def test_check_fails_when_switched_off_in_task_manager():
-    hkcu = FakeHkcu({(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): OFF})
+    hkcu = FakeHkcu(
+        {(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): OFF}
+    )
     ok, detail = startup.check(EXE, hkcu.registry())
     assert not ok and "switched off" in detail
 
