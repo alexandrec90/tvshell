@@ -11,7 +11,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from tvshell import health, startup, verify
+from tvshell import health, verify
 
 GOOD = r"\\.\DISPLAY2 desk {X=0,Y=0,Width=1920,Height=1200} primary | \\.\DISPLAY1 tv {X=1920,Y=0,Width=1280,Height=768}"
 TV_FIRST = r"\\.\DISPLAY1 tv {X=0,Y=0,Width=852,Height=480} primary | \\.\DISPLAY2 desk {X=852,Y=0,Width=1920,Height=1200}"
@@ -130,19 +130,7 @@ def test_drill_with_no_tv_to_drill_is_not_a_failure():
     assert check.ok and "nothing to drill" in check.detail
 
 
-def registry(run_value: str | None = f'"{Path("C:/install") / "TvShell.exe"}"') -> startup.Registry:
-    """HKCU with the startup entry as `run_value`; any write fails the test (verify only reads)."""
-
-    def read(key, name):
-        return run_value if (key, name) == (startup.RUN_KEY, startup.NAME) else None
-
-    def write(*_args):
-        raise AssertionError("verify wrote to the registry")
-
-    return startup.Registry(read=read, write=write)
-
-
-def run(fake, drill=True, helpers=(1,), log=(), hkcu=None):
+def run(fake, drill=True, helpers=(1,), log=()):
     seen: list[dt.datetime] = []
 
     def entries(since):
@@ -153,13 +141,7 @@ def run(fake, drill=True, helpers=(1,), log=(), hkcu=None):
         Path("C:/install"),
         drill=drill,
         since=NOW,
-        pc=verify.Pc(
-            helpers=lambda: list(helpers),
-            runner=fake,
-            entries=entries,
-            sleep=no_sleep,
-            registry=hkcu or registry(),
-        ),
+        pc=verify.Pc(helpers=lambda: list(helpers), runner=fake, entries=entries, sleep=no_sleep),
     )
     assert seen == [NOW]
     return checks
@@ -191,36 +173,22 @@ def test_log_since_reads_the_helpers_own_log(monkeypatch, tmp_path):
 
 def test_run_does_every_check_in_order():
     checks = run(FakeExe([GOOD]))
-    assert [c.name for c in checks] == ["helper", "displays", "drill", "startup", "errors"]
+    assert [c.name for c in checks] == ["helper", "displays", "drill", "errors"]
     assert all(c.ok for c in checks)
 
 
 def test_run_without_the_drill_changes_nothing_on_the_pc():
     exe = FakeExe([GOOD])
     checks = run(exe, drill=False)
-    assert [c.name for c in checks] == ["helper", "displays", "startup", "errors"]
+    assert [c.name for c in checks] == ["helper", "displays", "errors"]
     assert exe.ran == [["desk-primary", "check"]]
 
 
 def test_run_does_not_drill_without_a_helper_to_undo_it():
     exe = FakeExe([GOOD])
     checks = run(exe, helpers=())
-    assert [c.name for c in checks] == ["helper", "displays", "startup", "errors"]
+    assert [c.name for c in checks] == ["helper", "displays", "errors"]
     assert ["desk-primary", "drill"] not in exe.ran
-
-
-def test_run_fails_without_the_startup_entry():
-    # regression: the entry had gone and nothing said so until a reboot left the TV bare
-    exe = FakeExe([GOOD])
-    checks = run(exe, hkcu=registry(None))
-    assert [c.name for c in checks if not c.ok] == ["startup"]
-    assert "drill" in [c.name for c in checks], "a missing entry is no reason to skip the drill"
-
-
-def test_startup_check_names_where_the_entry_points():
-    check = verify.startup_check(EXE, registry('"D:/old/TvShell.exe"'))
-    assert check.name == "startup" and not check.ok
-    assert "D:/old" in check.detail
 
 
 def test_run_does_not_drill_displays_that_are_already_wrong():
