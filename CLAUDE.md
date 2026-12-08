@@ -133,12 +133,7 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   `use_ia_hls_live` is on. **Keep it on** (every deploy stores it, `slyguy.REQUIRED`,
   `slyguy.ensure`): Kodi's own demuxer cannot play Pluto, whose audio is a separate rendition
   its ad breaks knock out of sync, so with it off every Pluto channel froze "caching" at 0 %.
-  A crash restarts on the same channel; a frozen channel never does. Pluto still sticks
-  sometimes on inputstream.adaptive too: an ad break leaves the audio clock minutes off, Kodi
-  logs "large audio sync error" twenty times a second over one frozen frame (55 minutes on
-  2026-12-08), and only reopening the channel clears it. So the Live TV launcher reads Kodi's
-  log every second and, after 20 s of that, stops and reopens the channel (`KodiSync`): a WARN,
-  at most once a minute and three times in 15 minutes, then an ERROR. A restarted Kodi's window takes focus by itself before
+  A crash restarts on the same channel; a frozen channel never does. A restarted Kodi's window takes focus by itself before
   the helper sees it, so the helper remembers whether the game had focus when Kodi's window
   went, and gives it back to the game, with Kodi behind it, when Kodi returns within 90 s.
 - **The BackWhenTV app reads only the keyboard**, and Steam Input's keyboard bindings did
