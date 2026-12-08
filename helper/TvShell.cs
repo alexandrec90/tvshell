@@ -1734,9 +1734,6 @@ static class Program {
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
         if (mode == "kodi-restart") return KodiLauncher.RestartCli(args);
-        if (mode == "kodi-sync-stuck") return KodiSync.StuckCli(args);
-        if (mode == "kodi-sync-plan") return KodiSync.PlanCli(args);
-        if (mode == "kodi-sync-tick") return KodiSync.TickCli(args);
         if (mode == "pad-press") return Pad.Cli(args);
         if (mode == "pad-focus") return PadFocus.Cli(args);
         if (mode == "pad-target") return PadFocus.TargetCli(args);
@@ -2059,122 +2056,6 @@ static class TileOrder {
     }
 }
 
-// Pluto TV's live streams change period at every ad break, and now and then a change leaves Kodi's
-// audio clock minutes away from the video's. Kodi then logs "large audio sync error" twenty times a
-// second and shows one frozen frame for as long as nobody touches it: 55 minutes on 2026-12-08
-// (15:43-16:36, inputstream.adaptive), and every Pluto channel that morning on Kodi's own demuxer.
-// Stopping the channel and opening it again cleared it both times it was tried. So while Live TV
-// plays, its launcher reads Kodi's log every second and does that itself.
-static class KodiSync {
-    // Stuck: sync errors from at least StuckSeconds ago up to the last few seconds, MinErrors of
-    // them. An ordinary period change logs a handful, not hundreds.
-    public const int StuckSeconds = 20, MinErrors = 100, CooldownSeconds = 60, MaxReopens = 3;
-    static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
-    static readonly System.Text.RegularExpressions.Regex SyncLine = new System.Text.RegularExpressions.Regex(
-        @"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) .*ActiveAE - large audio sync error: ");
-    static readonly List<DateTime> reopens = new List<DateTime>();
-    static bool gaveUpLogged;
-
-    // Pure: Kodi's log lines show its audio stuck out of sync at `now`.
-    public static bool Stuck(IEnumerable<string> lines, DateTime now) {
-        int n = 0; DateTime first = DateTime.MaxValue, last = DateTime.MinValue;
-        foreach (var line in lines) {
-            var m = SyncLine.Match(line);
-            DateTime t;
-            if (!m.Success || !DateTime.TryParseExact(m.Groups[1].Value, "yyyy-MM-dd HH:mm:ss.fff",
-                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t)) continue;
-            if (t < now.AddSeconds(-StuckSeconds - 5) || t > now.AddSeconds(5)) continue;
-            n++;
-            if (t < first) first = t;
-            if (t > last) last = t;
-        }
-        return n >= MinErrors && first <= now.AddSeconds(-StuckSeconds) && last >= now.AddSeconds(-3);
-    }
-
-    // Pure: reopen the channel now? Not again within CooldownSeconds (the old errors are still in
-    // the log), and not more than MaxReopens in Window: a channel that keeps sticking is left to a person.
-    public static bool ShouldReopen(bool stuck, double secondsSinceLast, int reopensInWindow) {
-        return stuck && secondsSinceLast >= CooldownSeconds && reopensInWindow < MaxReopens;
-    }
-
-    // The last `bytes` of a log Kodi is still writing, as lines; none when it cannot be read.
-    static string[] Tail(string path, int bytes) {
-        try {
-            using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-                s.Seek(Math.Max(0, s.Length - bytes), SeekOrigin.Begin);
-                return new StreamReader(s).ReadToEnd().Split('\n');
-            }
-        } catch { return new string[0]; }
-    }
-
-    // Stops the playing channel and opens it again; true when it did. A video that is not a channel
-    // (CBC Gem, a recording) is left alone.
-    static bool Reopen() {
-        var m = System.Text.RegularExpressions.Regex.Match(
-            KodiLauncher.Rpc("Player.GetItem", "{\"playerid\":1,\"properties\":[]}"),
-            "\"id\":(\\d+)[^{}]*\"type\":\"channel\"");
-        if (!m.Success) return false;
-        if (!KodiLauncher.Rpc("Player.Stop", "{\"playerid\":1}").Contains("\"OK\"")) return false;
-        Thread.Sleep(1500);
-        return KodiLauncher.Rpc("Player.Open", "{\"item\":{\"channelid\":" + m.Groups[1].Value + "}}").Contains("\"OK\"");
-    }
-
-    // One look at Kodi's log; reopens the channel when it is stuck. True when it reopened it.
-    public static bool Tick(string log) {
-        if (!Stuck(Tail(log, 64 * 1024), DateTime.Now)) return false;
-        reopens.RemoveAll(t => DateTime.Now - t > Window);
-        double since = reopens.Count == 0 ? double.MaxValue : (DateTime.Now - reopens[reopens.Count - 1]).TotalSeconds;
-        if (!ShouldReopen(true, since, reopens.Count)) {
-            if (reopens.Count >= MaxReopens && !gaveUpLogged) {
-                gaveUpLogged = true;
-                Cfg.Error("kodi launcher: Kodi's audio is stuck out of sync again after " + MaxReopens + " reopens in "
-                    + (int)Window.TotalMinutes + " min -> left as it is");
-            }
-            return false;
-        }
-        reopens.Add(DateTime.Now);
-        gaveUpLogged = false;
-        Cfg.Warn("kodi launcher: Kodi's audio has been out of sync for " + StuckSeconds + " s -> reopening the channel");
-        bool done = Reopen();
-        if (!done) Cfg.Warn("kodi launcher: could not reopen the channel");
-        return done;
-    }
-
-    // `TvShell.exe kodi-sync-stuck <log> <now yyyy-MM-ddTHH:mm:ss.fff>`: Stuck for that log at that
-    // time; exits 1 stuck, 0 not, 254 on bad arguments.
-    public static int StuckCli(string[] args) {
-        DateTime now;
-        if (args.Length != 3 || !DateTime.TryParseExact(args[2], "yyyy-MM-ddTHH:mm:ss.fff",
-                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out now)) return 254;
-        return Stuck(Tail(args[1], 64 * 1024), now) ? 1 : 0;
-    }
-
-    // `TvShell.exe kodi-sync-plan <stuck 0|1> <seconds since the last reopen> <reopens in the window>`:
-    // ShouldReopen; exits 1 to reopen, 0 not, 254 on bad arguments.
-    public static int PlanCli(string[] args) {
-        double since; int n;
-        if (args.Length != 4 || (args[1] != "0" && args[1] != "1")
-            || !double.TryParse(args[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out since)
-            || !int.TryParse(args[3], out n) || n < 0) return 254;
-        return ShouldReopen(args[1] == "1", since, n) ? 1 : 0;
-    }
-
-    // `TvShell.exe kodi-sync-tick <port> <log> [<ticks>]`: Tick against a Kodi on that local port, once
-    // a second for `ticks` (default 1); exits with how many times it reopened, 254 on bad arguments.
-    public static int TickCli(string[] args) {
-        int port, ticks = 1;
-        if ((args.Length != 3 && args.Length != 4) || !int.TryParse(args[1], out port) || port < 1 || port > 65535
-            || (args.Length == 4 && (!int.TryParse(args[3], out ticks) || ticks < 1))) return 254;
-        KodiLauncher.rpcPort = port;
-        int done = 0;
-        for (int i = 0; i < ticks; i++) {
-            if (i > 0) Thread.Sleep(1000);
-            if (Tick(args[2])) done++;
-        }
-        return done;
-    }
-}
-
 // Steam tiles "Live TV", "Radio", "CBC Radio", "CBC Gem": start Kodi (as our child, so Steam's controller
 // support follows it) and open the right section. If Kodi is already running, just switch section.
 static class KodiLauncher {
@@ -2219,9 +2100,7 @@ static class KodiLauncher {
         if (!started) return 0;
         var restarts = new List<DateTime>();
         while (true) {
-            Action watch = null;
-            if (target == "tv") watch = () => KodiSync.Tick(Cfg.KodiLog);
-            if (WaitOut(kodi, Cfg.KodiLog, HungAfterExitSeconds, watch)) { Cfg.Log("kodi launcher: Kodi ended by the launcher, the tile ends"); return 0; }
+            if (WaitOut(kodi, Cfg.KodiLog, HungAfterExitSeconds)) { Cfg.Log("kodi launcher: Kodi ended by the launcher, the tile ends"); return 0; }
             string how = Cfg.ExitOf(kodi);
             int code; try { code = kodi.ExitCode; } catch { code = 0; }
             restarts.RemoveAll(t => DateTime.Now - t > RestartWindow);
@@ -2268,14 +2147,10 @@ static class KodiLauncher {
     // Kodi's log has ended with its exited line for `grace` seconds and the process is still there,
     // the launcher ends it: everything was saved before that line. True when the launcher ended it.
     const int HungAfterExitSeconds = 30;
-    // `tick`, when given, runs once a second while Kodi does (KodiSync.Tick for Live TV).
-    public static bool WaitOut(Process kodi, string log, int grace, Action tick = null) {
+    public static bool WaitOut(Process kodi, string log, int grace) {
         DateTime? exitedSince = null;
         try {
             while (!kodi.WaitForExit(1000)) {
-                if (tick != null) {
-                    try { tick(); } catch (Exception ex) { Cfg.Warn("kodi launcher: watch failed: " + ex.Message); }
-                }
                 if (!Cfg.LogEndsWith(log, Cfg.KodiExitedLine)) { exitedSince = null; continue; }
                 if (exitedSince == null) exitedSince = DateTime.Now;
                 if ((DateTime.Now - exitedSince.Value).TotalSeconds < grace) continue;
@@ -2336,8 +2211,8 @@ static class KodiLauncher {
     }
 
     // One JSON-RPC call to the local Kodi; returns the raw response ("" on failure).
-    internal static int rpcPort = 9090;
-    internal static string Rpc(string method, string prms) {
+    static int rpcPort = 9090;
+    static string Rpc(string method, string prms) {
         try {
             using (var c = new System.Net.Sockets.TcpClient("127.0.0.1", rpcPort)) {
                 var s = c.GetStream(); s.ReadTimeout = 5000;
