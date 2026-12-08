@@ -8,6 +8,7 @@ write them back.
     python -m tvshell.slyguy set max_bandwidth 0.7     # Mbit/s cap on stream quality
     python -m tvshell.slyguy delete max_height
     python -m tvshell.slyguy list
+    python -m tvshell.slyguy ensure                # store what REQUIRED says; every deploy does
 """
 
 from __future__ import annotations
@@ -21,6 +22,16 @@ from contextlib import closing
 from pathlib import Path
 
 COMMON = "script.module.slyguy"
+
+# What this TV needs stored, whatever a reset or an add-on update did. Every deploy keeps it
+# (``ensure``), so it holds without anyone remembering a command.
+#
+# ``use_ia_hls_live``: SlyGuy hands live HLS (Pluto TV, Samsung TV Plus, Plex Live) to
+# inputstream.adaptive unless this is off, and inputstream.adaptive 21.5.25, the last for
+# Kodi 21, crashes Kodi on Pluto's live streams: three times on 2026-12-07, each an access
+# violation in memcpy (VCRUNTIME140+0x1bbc7) on the add-on's segment worker, with Kodi in
+# front on the TV. Off, Kodi's own HLS demuxer plays them.
+REQUIRED: dict[str, object] = {"use_ia_hls_live": False}
 
 
 def default_db() -> Path:
@@ -56,6 +67,22 @@ def list_values(db: Path, addon_id: str = COMMON) -> dict[str, object]:
         return {key: json.loads(value) for key, value in rows}
 
 
+def ensure(db: Path, required: dict[str, object] | None = None) -> dict[str, object]:
+    """Store each of ``required`` (default ``REQUIRED``) that differs; return what changed.
+
+    Nothing without a database (no Kodi, or SlyGuy never run). Safe while Kodi runs:
+    SlyGuy writes a setting only when it changes it, and each playback reads them afresh.
+    """
+    if not db.exists():
+        return {}
+    wanted = REQUIRED if required is None else required
+    current = list_values(db)
+    changed = {key: value for key, value in wanted.items() if current.get(key) != value}
+    for key, value in changed.items():
+        set_value(db, key, value)
+    return changed
+
+
 def parse_value(text: str) -> object:
     """A command-line value as JSON when it is valid JSON (``0.7``, ``true``), else as text."""
     try:
@@ -75,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     p_set.add_argument("value")
     sub.add_parser("delete").add_argument("key")
     sub.add_parser("list")
+    sub.add_parser("ensure")
     args = parser.parse_args(argv)
 
     db = args.db or default_db()
@@ -85,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
         set_value(db, args.key, parse_value(args.value))
     elif args.command == "delete" and not delete_value(db, args.key):
         print(f"{args.key} was not set")
+    elif args.command == "ensure":
+        print(f"stored: {ensure(db)}")
     print(json.dumps(list_values(db), indent=1))
     return 0
 

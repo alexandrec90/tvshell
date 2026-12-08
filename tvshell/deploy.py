@@ -37,11 +37,12 @@ import hashlib
 import importlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
 
-from tvshell import verify
+from tvshell import slyguy, verify
 from tvshell.processes import LAUNCHER_ARGS, helper_pids, is_launcher, running_tvshell
 from tvshell.tiles import INSTALL_DIR
 
@@ -223,6 +224,19 @@ def install(new_exe: Path, install_dir: Path) -> Path:
     return target
 
 
+def keep_kodi_settings() -> None:
+    """Store the SlyGuy settings this TV needs (``slyguy.REQUIRED``), on every deploy, the
+    ``--if-stale`` one devkit runs after each merge included. A failure is printed, never a
+    refusal: the helper still installs."""
+    try:
+        changed = slyguy.ensure(slyguy.default_db())
+    except sqlite3.Error as exc:
+        print(f"SlyGuy settings: could not store {slyguy.REQUIRED}: {exc}")
+        return
+    if changed:
+        print(f"SlyGuy settings stored: {changed}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build", action="store_true", help="compile only, into logs/TvShell.exe")
@@ -239,12 +253,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if args.if_stale and not is_stale(args.install_dir, SOURCE):
-        print("the installed helper is this source, nothing to do")
-        return 0
     if args.build:
         build(REPO / "logs" / "TvShell.exe")
         print(f"built {REPO / 'logs' / 'TvShell.exe'}")
+        return 0
+    keep_kodi_settings()
+    if args.if_stale and not is_stale(args.install_dir, SOURCE):
+        print("the installed helper is this source, nothing to do")
         return 0
     # Built and judged away from the install directory, so the tests never run a helper
     # that has the real game.cfg and tv.cfg beside it.

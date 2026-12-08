@@ -1,8 +1,10 @@
 import datetime as dt
 import re
+import sqlite3
 import subprocess
 import sys
 import types
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -176,6 +178,9 @@ class FakeDeploy:
         self.install_dir = tmp_path / "install"
         self.install_dir.mkdir()
         monkeypatch.setattr(deploy, "REPO", tmp_path / "repo")
+        # Never the real Kodi's: no database here unless a test makes one.
+        self.slyguy_db = tmp_path / "slyguy" / "settings.db"
+        monkeypatch.setattr(deploy.slyguy, "default_db", lambda: self.slyguy_db)
 
         def build(out: Path) -> None:
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -295,6 +300,46 @@ def test_main_if_stale_installs_once(monkeypatch, tmp_path):
     assert fake.calls == done, "the same source is not installed again"
     assert fake.main("--no-drill") == 0
     assert len(fake.calls) > len(done), "a plain deploy always installs"
+
+
+def test_main_keeps_the_kodi_settings_even_with_nothing_to_install(monkeypatch, tmp_path, capsys):
+    # Regression, 2026-12-07: Kodi crashed three times in inputstream.adaptive on live HLS
+    # that SlyGuy hands it unless use_ia_hls_live is off. devkit's job deploys with
+    # --if-stale after every merge; the setting must hold on those runs too.
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    fake.slyguy_db.parent.mkdir()
+    with closing(sqlite3.connect(fake.slyguy_db)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE settings (addon_id TEXT, key TEXT, value TEXT, PRIMARY KEY (addon_id, key))"
+        )
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert deploy.slyguy.list_values(fake.slyguy_db) == {"use_ia_hls_live": False}
+    assert "SlyGuy settings stored: {'use_ia_hls_live': False}" in capsys.readouterr().out
+    deploy.slyguy.set_value(fake.slyguy_db, "use_ia_hls_live", True)  # a reset in Kodi's settings
+    done = list(fake.calls)
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert fake.calls == done, "nothing installed"
+    assert deploy.slyguy.list_values(fake.slyguy_db) == {"use_ia_hls_live": False}
+
+
+def test_main_installs_when_the_kodi_settings_cannot_be_stored(monkeypatch, tmp_path, capsys):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+
+    def locked(_db):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(deploy.slyguy, "ensure", locked)
+    assert fake.main("--no-drill") == 0
+    assert fake.installed.read_bytes() == b"new"
+    assert "could not store" in capsys.readouterr().out
+
+
+def test_main_build_only_leaves_the_kodi_settings_alone(monkeypatch, tmp_path):
+    monkeypatch.setattr(deploy, "build", lambda _out: None)
+    monkeypatch.setattr(
+        deploy.slyguy, "ensure", lambda _db: pytest.fail("--build touched Kodi's settings")
+    )
+    assert deploy.main(["--build"]) == 0
 
 
 def test_main_checks_the_installed_helper_at_work_and_drills_the_displays(monkeypatch, tmp_path):
@@ -490,3 +535,19 @@ def test_helper_source_compiles(tmp_path, monkeypatch):
     (tmp_path / "logs").mkdir()
     deploy.build(tmp_path / "TvShell.exe")
     assert (tmp_path / "TvShell.exe").stat().st_size > 0
+
+
+def test_keep_kodi_settings(monkeypatch, tmp_path, capsys):
+    db = tmp_path / "settings.db"
+    monkeypatch.setattr(deploy.slyguy, "default_db", lambda: db)
+    deploy.keep_kodi_settings()
+    assert capsys.readouterr().out == "", "no Kodi: nothing stored, nothing said"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "CREATE TABLE settings (addon_id TEXT, key TEXT, value TEXT, PRIMARY KEY (addon_id, key))"
+        )
+    deploy.keep_kodi_settings()
+    assert deploy.slyguy.list_values(db) == deploy.slyguy.REQUIRED
+    assert "SlyGuy settings stored" in capsys.readouterr().out
+    deploy.keep_kodi_settings()
+    assert capsys.readouterr().out == "", "already stored: nothing said"
