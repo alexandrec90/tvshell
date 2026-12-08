@@ -58,9 +58,10 @@ def test_main_fails_without_database(tmp_path, capsys):
     assert "no SlyGuy settings database" in capsys.readouterr().err
 
 
-def test_required_keeps_live_hls_off_inputstream_adaptive():
-    # inputstream.adaptive 21.5.25 crashed Kodi on Pluto's live HLS three times on 2026-12-07.
-    assert slyguy.REQUIRED["use_ia_hls_live"] is False
+def test_required_keeps_live_hls_on_inputstream_adaptive():
+    # Regression, 2026-12-08: with it off, Kodi's own demuxer froze every Pluto channel
+    # ("caching" at 0 % on a still frame); inputstream.adaptive's crash restarts on its own.
+    assert slyguy.REQUIRED["use_ia_hls_live"] is True
 
 
 def test_ensure_stores_only_what_differs(db):
@@ -72,9 +73,9 @@ def test_ensure_stores_only_what_differs(db):
 
 
 def test_ensure_replaces_a_wrong_value(db):
-    slyguy.set_value(db, "use_ia_hls_live", True)
-    assert slyguy.ensure(db) == {"use_ia_hls_live": False}
-    assert slyguy.list_values(db)["use_ia_hls_live"] is False
+    slyguy.set_value(db, "use_ia_hls_live", False)
+    assert slyguy.ensure(db) == {"use_ia_hls_live": True}
+    assert slyguy.list_values(db)["use_ia_hls_live"] is True
 
 
 def test_ensure_does_nothing_without_a_database(tmp_path):
@@ -85,8 +86,8 @@ def test_ensure_does_nothing_without_a_database(tmp_path):
 
 def test_main_ensure(db, capsys):
     assert slyguy.main(["--db", str(db), "ensure"]) == 0
-    assert "stored: {'use_ia_hls_live': False}" in capsys.readouterr().out
-    assert slyguy.list_values(db) == {"use_ia_hls_live": False}
+    assert "stored: {'use_ia_hls_live': True}" in capsys.readouterr().out
+    assert slyguy.list_values(db) == {"use_ia_hls_live": True}
 
 
 def test_default_db_is_under_appdata(monkeypatch, tmp_path):

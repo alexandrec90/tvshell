@@ -303,9 +303,9 @@ def test_main_if_stale_installs_once(monkeypatch, tmp_path):
 
 
 def test_main_keeps_the_kodi_settings_even_with_nothing_to_install(monkeypatch, tmp_path, capsys):
-    # Regression, 2026-12-07: Kodi crashed three times in inputstream.adaptive on live HLS
-    # that SlyGuy hands it unless use_ia_hls_live is off. devkit's job deploys with
-    # --if-stale after every merge; the setting must hold on those runs too.
+    # Regression, 2026-12-08: with use_ia_hls_live off, Kodi's own demuxer froze every
+    # Pluto channel. devkit's job deploys with --if-stale after every merge; the setting
+    # must hold on those runs too.
     fake = FakeDeploy(monkeypatch, tmp_path)
     fake.slyguy_db.parent.mkdir()
     with closing(sqlite3.connect(fake.slyguy_db)) as conn, conn:
@@ -313,13 +313,13 @@ def test_main_keeps_the_kodi_settings_even_with_nothing_to_install(monkeypatch, 
             "CREATE TABLE settings (addon_id TEXT, key TEXT, value TEXT, PRIMARY KEY (addon_id, key))"
         )
     assert fake.main("--if-stale", "--no-drill") == 0
-    assert deploy.slyguy.list_values(fake.slyguy_db) == {"use_ia_hls_live": False}
-    assert "SlyGuy settings stored: {'use_ia_hls_live': False}" in capsys.readouterr().out
-    deploy.slyguy.set_value(fake.slyguy_db, "use_ia_hls_live", True)  # a reset in Kodi's settings
+    assert deploy.slyguy.list_values(fake.slyguy_db) == {"use_ia_hls_live": True}
+    assert "SlyGuy settings stored: {'use_ia_hls_live': True}" in capsys.readouterr().out
+    deploy.slyguy.set_value(fake.slyguy_db, "use_ia_hls_live", False)  # a reset in Kodi's settings
     done = list(fake.calls)
     assert fake.main("--if-stale", "--no-drill") == 0
     assert fake.calls == done, "nothing installed"
-    assert deploy.slyguy.list_values(fake.slyguy_db) == {"use_ia_hls_live": False}
+    assert deploy.slyguy.list_values(fake.slyguy_db) == {"use_ia_hls_live": True}
 
 
 def test_main_installs_when_the_kodi_settings_cannot_be_stored(monkeypatch, tmp_path, capsys):

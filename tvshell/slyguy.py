@@ -27,11 +27,16 @@ COMMON = "script.module.slyguy"
 # (``ensure``), so it holds without anyone remembering a command.
 #
 # ``use_ia_hls_live``: SlyGuy hands live HLS (Pluto TV, Samsung TV Plus, Plex Live) to
-# inputstream.adaptive unless this is off, and inputstream.adaptive 21.5.25, the last for
-# Kodi 21, crashes Kodi on Pluto's live streams: three times on 2026-12-07, each an access
-# violation in memcpy (VCRUNTIME140+0x1bbc7) on the add-on's segment worker, with Kodi in
-# front on the TV. Off, Kodi's own HLS demuxer plays them.
-REQUIRED: dict[str, object] = {"use_ia_hls_live": False}
+# inputstream.adaptive while this is on. **Keep it on: Kodi's own HLS demuxer cannot play
+# Pluto TV.** Pluto sends audio as a rendition separate from the video, and its ad breaks
+# jump the two clocks apart; with it off (2026-12-08, 08:42-11:26) the first Pluto channel
+# drifted 243 s out of sync and stalled, and every Pluto channel after that, on a freshly
+# started Kodi too, sat "caching" at 0 % on a frozen frame while its segments arrived on
+# time. On again, the same channel played at once. The cost is known: inputstream.adaptive
+# 21.5.25, the last for Kodi 21, crashed Kodi on Pluto three times on 2026-12-07 (memcpy,
+# VCRUNTIME140+0x1bbc7, on its segment worker). The Live TV launcher restarts a crashed
+# Kodi on the same channel, so a crash costs seconds where the demuxer cost the channel.
+REQUIRED: dict[str, object] = {"use_ia_hls_live": True}
 
 
 def default_db() -> Path:
