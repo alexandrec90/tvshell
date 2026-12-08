@@ -84,7 +84,6 @@ N.ClientScreenRect
 N.Focus
 N.IsCloaked
 N.MonitorId
-N.Place
 N.Rect
 N.WindowsOf
 PadKeys.Press

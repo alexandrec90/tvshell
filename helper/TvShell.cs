@@ -1543,6 +1543,7 @@ static class N {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
@@ -1655,10 +1656,55 @@ static class N {
         return res;
     }
     public static Rectangle Rect(IntPtr h) { RECT r; GetWindowRect(h, out r); return Rectangle.FromLTRB(r.L, r.T, r.R, r.B); }
-    public static void Place(IntPtr h, Rectangle b, bool activate) {
-        if (IsIconic(h)) ShowWindow(h, 9 /*SW_RESTORE*/);
-        SetWindowPos(h, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, SWP_NOZORDER | SWP_FRAMECHANGED | (activate ? 0 : SWP_NOACTIVATE));
+    // Asks the window's own thread to make the move (SWP_ASYNCWINDOWPOS) and returns at once. A
+    // synchronous move waits for that thread, and a game still loading answers nothing: on
+    // 2026-12-07 moving it to the desk held the helper's thread 9 and 11 s, every press and focus
+    // change behind it. The same move is not asked again for 15 s while it has not landed, so a
+    // busy window gets one request rather than one per tick. Returns whether it asked.
+    static readonly Dictionary<IntPtr, KeyValuePair<Rectangle, DateTime>> placing = new Dictionary<IntPtr, KeyValuePair<Rectangle, DateTime>>();
+    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
+    public static bool Place(IntPtr h, Rectangle b, bool activate) {
+        lock (placing) {
+            foreach (var gone in placing.Keys.Where(w => !IsWindow(w)).ToList()) placing.Remove(gone);
+            KeyValuePair<Rectangle, DateTime> last;
+            if (placing.TryGetValue(h, out last) && last.Key == b && (DateTime.Now - last.Value).TotalSeconds < 15) return false;
+            placing[h] = new KeyValuePair<Rectangle, DateTime>(b, DateTime.Now);
+        }
+        if (IsIconic(h)) ShowWindowAsync(h, 9 /*SW_RESTORE*/);
+        SetWindowPos(h, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, SWP_ASYNCWINDOWPOS | SWP_NOZORDER | SWP_FRAMECHANGED | (activate ? 0 : SWP_NOACTIVATE));
         if (activate) SetForegroundWindow(h);
+        return true;
+    }
+
+    // `TvShell.exe place-busy`: Place against a window whose thread stops answering for 3 s, as a
+    // loading game's does. 0: Place returned at once, the move landed once the thread answered,
+    // and the same move asked again meanwhile was not sent; 1: Place waited for the thread;
+    // 2: the move never landed; 3: the repeat was sent.
+    public static int PlaceBusyCli() {
+        IntPtr h = IntPtr.Zero;
+        Rectangle landed = Rectangle.Empty;
+        var ready = new ManualResetEvent(false);
+        var t = new Thread(() => {
+            var f = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                Bounds = new Rectangle(0, 0, 200, 150), ShowInTaskbar = false, Opacity = 0 };
+            f.Show(); h = f.Handle; ready.Set();
+            Thread.Sleep(3000);   // busy: no message is handled
+            var until = DateTime.Now.AddSeconds(2);
+            while (DateTime.Now < until) { Application.DoEvents(); Thread.Sleep(20); }
+            landed = Rect(h);
+            f.Close();
+        });
+        t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
+        ready.WaitOne();
+        var to = new Rectangle(40, 30, 220, 160);
+        var sw = Stopwatch.StartNew();
+        Place(h, to, false);
+        long took = sw.ElapsedMilliseconds;
+        bool again = Place(h, to, false);
+        t.Join();
+        if (took >= 1000) return 1;
+        if (landed != to) return 2;
+        return again ? 3 : 0;
     }
 }
 
@@ -1683,6 +1729,7 @@ static class Program {
         if (mode == "stop-kodi-video") return KodiLauncher.StopVideoCli(args);
         if (mode == "tile-launcher") return Launcher.TileLauncherCli(args);
         if (mode == "focus-landed") return N.LandedCli(args);
+        if (mode == "place-busy") return N.PlaceBusyCli();
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -3018,7 +3065,7 @@ class Helper : Form {
         } else {
             var r = N.Rect(h);
             if (!tv.Bounds.Contains(new Point(r.X + r.Width / 2, r.Y + r.Height / 2))) {
-                N.Place(h, tv.Bounds, false); Cfg.Log("moved " + a.Name + " to TV " + tv.Bounds);
+                if (N.Place(h, tv.Bounds, false)) Cfg.Log("moved " + a.Name + " to TV " + tv.Bounds);
             }
         }
         // Just started: put it in front once (Steam can leave Big Picture over it).
@@ -3101,7 +3148,7 @@ class Helper : Form {
     void MoveGame(IntPtr h, bool activate) {
         var scr = gameScreen == "tv" ? Tv() : Desk();
         if (scr == null) return;
-        if (N.Rect(h) != scr.Bounds) { N.Place(h, scr.Bounds, activate); Cfg.Log("moved game to " + gameScreen + " " + scr.Bounds); }
+        if (N.Rect(h) != scr.Bounds && N.Place(h, scr.Bounds, activate)) Cfg.Log("moved game to " + gameScreen + " " + scr.Bounds);
         else if (activate) N.SetForegroundWindow(h);
     }
 
@@ -3259,7 +3306,7 @@ class Helper : Form {
         if (bp.Count > 0) {
             bpMissingSince = DateTime.MinValue;
             foreach (var h in bp)
-                if (N.Rect(h) != tv.Bounds) { N.Place(h, tv.Bounds, false); Cfg.Log("moved Big Picture to TV " + tv.Bounds); }
+                if (N.Rect(h) != tv.Bounds && N.Place(h, tv.Bounds, false)) Cfg.Log("moved Big Picture to TV " + tv.Bounds);
             bool tvAppRunning = TvAppWindow() != IntPtr.Zero || Game.Running().Length > 0;
             if (tvAppRunning) focusBpUntil = DateTime.MinValue;   // never pull Big Picture over a running game/TV
             // Not while the desk has focus: the keyboard there would follow it to the TV.
