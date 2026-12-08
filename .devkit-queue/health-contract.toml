@@ -1,0 +1,37 @@
+# Move the runtime health check onto devkit's `scripts/health.py` contract. Queued from
+# devkit's after-merge task tvshell-health-contract-1208; waits for v0.11.119
+# (3809e16), the first release that carries devkit's scripts/runtime_health.py.
+when = "adopted:3809e16af3c348b36187e4a2a5dfa44789ce988a"
+agent = """
+devkit runs each project's optional scripts/health.py every half hour on the machine
+its local e2e tier names (tvshell's is the PC the TV is plugged into), right after the
+deploy and whatever the person is doing, and sends tvshell's fixer at a red one. The
+contract is the runtime health section of .claude/rules/local-e2e.md (vendored here);
+devkit's scripts/runtime_health.py is the job that runs it. tvshell already has the
+logic, in tvshell/health.py (check(), main(), write_artifact(), the window cut at the
+installed helper's build), but runs it only through tests/test_health.py inside the
+local e2e tier (scripts/e2e.py), which waits for an idle PC and a checkout on main.
+
+Do this, in a new branch of tvshell:
+
+1. Add scripts/health.py that runs tvshell.health's check and exits as the contract
+   says: 0 healthy, non-zero otherwise. It is stdlib only. Its cwd is a detached tree
+   at origin's tip and it runs with the machine's Python, not this repo's .venv, so it
+   puts the tree's root on sys.path itself before importing tvshell. A program not run
+   on this machine (no helper installed, no logs) is healthy.
+2. Print each finding as a `FAILED <id>` line whose id is the kind and where it
+   happened, stable across recurrences: never a time, a count or a pid, so forty of one
+   crash are one fixer.
+3. Cut the window at DEVKIT_HEALTH_SINCE (the time this machine installed the code it
+   runs now) when that variable is set, else at the installed helper's build time as
+   tvshell/health.py does now.
+4. Keep writing logs/runtime-health.json in the tree: the fixer reads it first.
+5. Drop tests/test_health.py's runtime check from the e2e tier, so the same crash is not
+   sent twice. Keep its unit tests of the parsing and window logic (they need no live
+   machine) in the ordinary suite, and add tests for scripts/health.py's exit code,
+   FAILED lines and DEVKIT_HEALTH_SINCE handling.
+
+Finished means tvshell's default branch carries scripts/health.py and devkit's
+logs/health/tvshell/result.json, on the machine that runs it, shows a run. Ship it the
+way .claude/ship-intent.md says.
+"""
