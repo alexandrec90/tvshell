@@ -210,6 +210,17 @@ class FakeDeploy:
         monkeypatch.setattr(
             deploy.verify, "write_artifact", lambda _checks: tmp_path / "verify.json"
         )
+        # Kept out of `calls`: the real registry is never touched, and the order of what
+        # the deploy does to the helper is asserted on its own.
+        self.startup: list[Path] = []
+
+        # Not named `exe`: a parameter of that name is how test_helper_coverage tells a
+        # module that runs the built helper, and this fake never runs it.
+        def ensure(installed: Path) -> str:
+            self.startup.append(installed)
+            return f"startup: Windows starts {installed} at sign-in"
+
+        monkeypatch.setattr(deploy.startup, "ensure", ensure)
 
     def main(self, *args: str) -> int:
         return deploy.main(["--install-dir", str(self.install_dir), *args])
@@ -340,6 +351,36 @@ def test_main_build_only_leaves_the_kodi_settings_alone(monkeypatch, tmp_path):
         deploy.slyguy, "ensure", lambda _db: pytest.fail("--build touched Kodi's settings")
     )
     assert deploy.main(["--build"]) == 0
+
+
+def test_main_points_the_startup_entry_at_the_installed_helper_on_every_deploy(
+    monkeypatch, tmp_path, capsys
+):
+    # regression: nothing wrote the entry, it went, and a reboot left the TV with no helper
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert fake.main("--if-stale", "--no-drill") == 0
+    # The second deploy installed nothing, and still put the entry back.
+    assert fake.startup == [fake.installed, fake.installed]
+    assert "startup: Windows starts" in capsys.readouterr().out
+
+
+def test_main_installs_when_the_startup_entry_cannot_be_written(monkeypatch, tmp_path, capsys):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+
+    def denied(_installed):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(deploy.startup, "ensure", denied)
+    assert fake.main("--no-drill") == 0
+    assert fake.installed.read_bytes() == b"new"
+    assert "could not write the startup entry" in capsys.readouterr().out
+
+
+def test_main_build_only_leaves_the_startup_entry_alone(monkeypatch, tmp_path):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    assert fake.main("--build") == 0
+    assert fake.startup == []
 
 
 def test_main_checks_the_installed_helper_at_work_and_drills_the_displays(monkeypatch, tmp_path):
