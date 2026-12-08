@@ -125,10 +125,12 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   crash after Kodi's own last log line is a close and is not restarted. The crash is
   still an ERROR in the health check. A restarted Kodi, like any TV app the helper finds
   open when it starts (a deploy mid-game), never takes focus from the game (`NewTvApp`):
-  one did, over a game played online. Live TV's own crash was in inputstream.adaptive 21.5.25,
-  which SlyGuy uses for live HLS (Pluto TV, Samsung TV Plus, Plex Live) unless
-  `use_ia_hls_live` is off, so every deploy stores it off (`slyguy.REQUIRED`, `slyguy.ensure`)
-  and Kodi's own demuxer plays them. A restarted Kodi's window takes focus by itself before
+  one did, over a game played online. Live TV's own crash is in inputstream.adaptive 21.5.25,
+  which SlyGuy uses for live HLS (Pluto TV, Samsung TV Plus, Plex Live) while
+  `use_ia_hls_live` is on. **Keep it on** (every deploy stores it, `slyguy.REQUIRED`,
+  `slyguy.ensure`): Kodi's own demuxer cannot play Pluto, whose audio is a separate rendition
+  its ad breaks knock out of sync, so with it off every Pluto channel froze "caching" at 0 %.
+  A crash restarts on the same channel; a frozen channel never does. A restarted Kodi's window takes focus by itself before
   the helper sees it, so the helper remembers whether the game had focus when Kodi's window
   went, and gives it back to the game, with Kodi behind it, when Kodi returns within 90 s.
 - **The BackWhenTV app reads only the keyboard**, and Steam Input's keyboard bindings did
