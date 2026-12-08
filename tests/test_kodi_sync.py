@@ -49,7 +49,9 @@ def sync_lines(start: dt.datetime, seconds: float, every: float = 0.05) -> list[
     """Kodi's lines while its audio is stuck: one sync error every `every` seconds."""
     lines, t = [], 0.0
     while t <= seconds:
-        lines.append(f"{stamp(start + dt.timedelta(seconds=t))} T:20764 warning <general>: ActiveAE - large audio sync error: 213521.860492")
+        lines.append(
+            f"{stamp(start + dt.timedelta(seconds=t))} T:20764 warning <general>: ActiveAE - large audio sync error: 213521.860492"
+        )
         t += every
     return lines
 
@@ -63,7 +65,9 @@ def write_log(tmp_path: Path, lines: list[str]) -> Path:
 
 def stuck(exe: Path, log: Path, now: dt.datetime = NOW) -> int:
     at = now.strftime("%Y-%m-%dT%H:%M:%S.") + f"{now.microsecond // 1000:03d}"
-    return subprocess.run([str(exe), "kodi-sync-stuck", str(log), at], check=False, timeout=30).returncode  # noqa: S603 - our own build
+    return subprocess.run(
+        [str(exe), "kodi-sync-stuck", str(log), at], check=False, timeout=30
+    ).returncode
 
 
 def test_twenty_seconds_of_sync_errors_is_stuck(exe, tmp_path):
@@ -91,9 +95,14 @@ def test_no_log_is_not_stuck(exe, tmp_path):
     assert stuck(exe, tmp_path / "missing.log") == 0
 
 
-@pytest.mark.parametrize("args", [(), ("log",), ("log", "yesterday"), ("log", "2026-12-08 15:44:00")])
+@pytest.mark.parametrize(
+    "args", [(), ("log",), ("log", "yesterday"), ("log", "2026-12-08 15:44:00")]
+)
 def test_a_malformed_stuck_call_is_a_usage_error(exe, args):
-    assert subprocess.run([str(exe), "kodi-sync-stuck", *args], check=False, timeout=30).returncode == USAGE  # noqa: S603 - our own build
+    assert (
+        subprocess.run([str(exe), "kodi-sync-stuck", *args], check=False, timeout=30).returncode
+        == USAGE
+    )
 
 
 @pytest.mark.parametrize(
@@ -107,13 +116,20 @@ def test_a_malformed_stuck_call_is_a_usage_error(exe, args):
     ],
 )
 def test_reopen_plan(exe, is_stuck, since, reopens, expected):
-    done = subprocess.run([str(exe), "kodi-sync-plan", is_stuck, since, reopens], check=False, timeout=30)  # noqa: S603 - our own build
+    done = subprocess.run(
+        [str(exe), "kodi-sync-plan", is_stuck, since, reopens], check=False, timeout=30
+    )
     assert done.returncode == expected
 
 
-@pytest.mark.parametrize("args", [(), ("2", "0", "0"), ("1", "x", "0"), ("1", "5", "-1"), ("1", "5")])
+@pytest.mark.parametrize(
+    "args", [(), ("2", "0", "0"), ("1", "x", "0"), ("1", "5", "-1"), ("1", "5")]
+)
 def test_a_malformed_plan_call_is_a_usage_error(exe, args):
-    assert subprocess.run([str(exe), "kodi-sync-plan", *args], check=False, timeout=30).returncode == USAGE  # noqa: S603 - our own build
+    assert (
+        subprocess.run([str(exe), "kodi-sync-plan", *args], check=False, timeout=30).returncode
+        == USAGE
+    )
 
 
 class FakeKodi:
@@ -160,7 +176,9 @@ def stuck_now(tmp_path: Path) -> Path:
 
 
 def tick(exe: Path, port: int, log: Path, ticks: int = 1) -> int:
-    done = subprocess.run([str(exe), "kodi-sync-tick", str(port), str(log), str(ticks)], check=False, timeout=60)  # noqa: S603 - our own build
+    done = subprocess.run(
+        [str(exe), "kodi-sync-tick", str(port), str(log), str(ticks)], check=False, timeout=60
+    )
     return done.returncode
 
 
@@ -189,6 +207,11 @@ def test_a_playing_channel_is_not_touched(exe, fake, tmp_path):
     assert kodi.calls == []
 
 
-@pytest.mark.parametrize("args", [(), ("x", "log"), ("0", "log"), ("70000", "log"), ("1", "log", "0")])
+@pytest.mark.parametrize(
+    "args", [(), ("x", "log"), ("0", "log"), ("70000", "log"), ("1", "log", "0")]
+)
 def test_a_malformed_tick_call_is_a_usage_error(exe, args):
-    assert subprocess.run([str(exe), "kodi-sync-tick", *args], check=False, timeout=30).returncode == USAGE  # noqa: S603 - our own build
+    assert (
+        subprocess.run([str(exe), "kodi-sync-tick", *args], check=False, timeout=30).returncode
+        == USAGE
+    )
