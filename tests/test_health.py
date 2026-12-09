@@ -293,8 +293,46 @@ def test_check_notes_a_kodi_crash_after_it_finished_shutting_down(tmp_path):
     assert note.evidence[-1].endswith("Exiting the application...")
 
 
+COVERED = (
+    "2026-11-21 11:35:30.000 T:2 info <general>: Opening stream: 82001 source: 256\n"
+    "2026-11-21 11:35:38.019 T:3 warning <general>: CVideoPlayerVideo::OutputPicture"
+    " - timeout waiting for buffer\n"
+    "2026-11-21 11:35:38.127 T:3 info <general>: CDVDVideoCodecFFmpeg::CDropControl: lost diff\n"
+    "2026-11-21 11:35:43.231 T:3 warning <general>: CVideoPlayerVideo::OutputPicture"
+    " - timeout waiting for buffer\n"
+)
+
+
+def test_while_covered_reads_kodis_last_line():
+    lines = COVERED.splitlines()
+    assert health.while_covered(lines)
+    assert health.while_covered([*lines, "    (... 1 more like the line above)"])
+    # Kodi presented a frame again, or never stalled
+    assert not health.while_covered(lines[:3])
+    assert not health.while_covered(SHUTDOWN.splitlines())
+    assert not health.while_covered([])
+
+
+def test_the_helper_reads_the_same_covered_line():
+    source = (health.REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
+    assert f'KodiCoveredLine = "{health.KODI_COVERED}";' in source
+
+
+def test_check_notes_a_kodi_crash_playing_video_behind_the_game(tmp_path):
+    # 2026-12-09 14:52: Kodi crashed in VCRUNTIME140 stuck on "OutputPicture - timeout waiting
+    # for buffer" while the game covered it. Kodi 21.3's fault, and the guard that would stop
+    # covered video is off by the owner's choice: recorded, restarted, not red.
+    crash = health.Crash(T, "kodi.exe", "VCRUNTIME140.dll", "0xc0000005", "Windows Application log")
+    report = make_check(tmp_path, crashes=[crash], kodi_log=COVERED)
+    assert report.findings == []
+    (note,) = report.notes
+    assert note.kind == "crash-covered"
+    assert note.summary.startswith("kodi.exe crashed playing video it could not show")
+    assert note.evidence[-1].endswith("OutputPicture - timeout waiting for buffer")
+
+
 def test_check_still_finds_a_kodi_crash_while_it_runs(tmp_path):
-    playing = "2026-11-21 11:35:43.000 T:3 warning <general>: timeout waiting for buffer\n"
+    playing = "2026-11-21 11:35:43.000 T:3 info <general>: Opening stream: 82001 source: 256\n"
     crash = health.Crash(T, "kodi.exe", "VCRUNTIME140.dll", "0xc0000005", "Windows Application log")
     report = make_check(tmp_path, crashes=[crash], kodi_log=playing)
     assert [f.kind for f in report.findings] == ["crash"]

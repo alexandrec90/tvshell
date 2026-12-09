@@ -12,10 +12,18 @@ import pytest
 pytestmark = pytest.mark.ci_e2e
 
 # What this module exercises in the helper (tests/test_helper_coverage.py holds it to that).
-COVERS = ("AppExit.Judge", "AppExit.Cli", "Cfg.IsCrash", "mode:app-exit")
+COVERS = (
+    "AppExit.Judge",
+    "AppExit.Cli",
+    "Cfg.IsCrash",
+    "Cfg.LastLogLine",
+    "Cfg.LastLogLineHas",
+    "mode:app-exit",
+)
 
 EXITED = "Exiting the application..."  # Cfg.KodiExitedLine
-CLOSED, AFTER_SHUTDOWN, CRASHED, BAD_ARGUMENTS = 0, 1, 2, 254
+COVERED = "OutputPicture - timeout waiting for buffer"  # Cfg.KodiCoveredLine
+CLOSED, AFTER_SHUTDOWN, CRASHED, CRASHED_COVERED, BAD_ARGUMENTS = 0, 1, 2, 3, 254
 ACCESS_VIOLATION = -1073741819  # 0xC0000005 as Windows' signed exit code
 HEAP_CORRUPTION = -1073740940  # 0xC0000374
 KILLED_BY_DOTNET = -1  # what Process.Kill leaves
@@ -45,6 +53,26 @@ def test_judge(exe, tmp_path, code, last_line, expected):
     assert run(exe, str(code), str(log), EXITED) == expected
 
 
+@pytest.mark.parametrize(
+    ("code", "last_line", "expected"),
+    [
+        # 2026-12-09 14:52: Kodi crashed stuck on a frame it could not present behind the game
+        (ACCESS_VIOLATION, "CVideoPlayerVideo::" + COVERED, CRASHED_COVERED),
+        (ACCESS_VIOLATION, "CDVDVideoCodecFFmpeg::CDropControl: lost diff", CRASHED),
+        (ACCESS_VIOLATION, EXITED, AFTER_SHUTDOWN),
+        (0, "CVideoPlayerVideo::" + COVERED, CLOSED),
+    ],
+)
+def test_judge_a_crash_behind_another_window(exe, tmp_path, code, last_line, expected):
+    log = tmp_path / "kodi.log"
+    log.write_text(
+        f"2026-12-09 14:52:11.019 T:1 warning <general>: CVideoPlayerVideo::{COVERED}\n"
+        f"2026-12-09 14:52:16.231 T:1 warning <general>: {last_line}\n",
+        encoding="utf-8",
+    )
+    assert run(exe, str(code), str(log), EXITED, COVERED) == expected
+
+
 def test_a_crash_with_no_log_is_a_crash(exe, tmp_path):
     assert run(exe, str(ACCESS_VIOLATION), str(tmp_path / "missing.log"), EXITED) == CRASHED
 
@@ -52,3 +80,4 @@ def test_a_crash_with_no_log_is_a_crash(exe, tmp_path):
 def test_bad_arguments(exe):
     assert run(exe) == BAD_ARGUMENTS
     assert run(exe, "not-a-number", "x.log", EXITED) == BAD_ARGUMENTS
+    assert run(exe, "0", "x.log", EXITED, COVERED, "extra") == BAD_ARGUMENTS

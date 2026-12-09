@@ -15,7 +15,10 @@ What counts as a problem:
   overwrites its log on the next start). A Kodi crash after Kodi's own last line
   (`KODI_EXITED`) is a note in the artifact, not a crash: Kodi 21.3 corrupts its heap in
   its final teardown on most exits on this PC (0xc0000374 in ntdll), after it has saved
-  everything. The defect is Kodi's, and no change here can fix it.
+  everything. The defect is Kodi's, and no change here can fix it. So is a Kodi crash
+  stuck on `KODI_COVERED`, playing video behind the game: Kodi 21.3 cannot present it, and
+  the guard that stopped covered video is off by the owner's choice (they listen behind the
+  game), so its launcher restarts Kodi and the crash is a note, the cost they accepted.
 - **error**: an `ERROR` line in the helper's log. The helper logs ERROR only for a defect
   someone has to fix (`Cfg.Error` in `helper/TvShell.cs`).
 - **focus**: Windows refusing most of the helper's focus changes. A refused focus is a
@@ -75,6 +78,11 @@ CRASH_ON_EXIT = "crash-on-exit"
 # Kodi's last log line, after it has saved its settings and the EPG and unloaded everything.
 # Must match `Cfg.KodiExitedLine` in helper/TvShell.cs.
 KODI_EXITED = "Exiting the application..."
+# A note too: Kodi 21.3 crashed playing video behind another window, stuck on this line.
+CRASH_COVERED = "crash-covered"
+# What Kodi logs while it cannot present a frame behind another window.
+# Must match `Cfg.KodiCoveredLine` in helper/TvShell.cs.
+KODI_COVERED = "OutputPicture - timeout waiting for buffer"
 
 STAMP = "%Y-%m-%d %H:%M:%S"
 LINE = re.compile(
@@ -268,6 +276,12 @@ def after_shutdown(context: Sequence[str]) -> bool:
     return bool(lines) and lines[-1].rstrip().endswith(KODI_EXITED)
 
 
+def while_covered(context: Sequence[str]) -> bool:
+    """Whether Kodi crashed stuck on a frame it could not present behind another window. Pure."""
+    lines = [line for line in context if KODI_LINE.match(line)]
+    return bool(lines) and KODI_COVERED in lines[-1]
+
+
 def crash_findings(
     crashes: Sequence[Crash], logs: Sequence[Path]
 ) -> tuple[list[Finding], list[Finding]]:
@@ -284,6 +298,11 @@ def crash_findings(
             summary = f"{c.app} crashed after it finished shutting down"
             summary += (f" ({detail})" if detail else "") + f", seen in the {c.seen_in}"
             notes.append(Finding(CRASH_ON_EXIT, when, summary, evidence, where))
+            continue
+        if while_covered(evidence):
+            summary = f"{c.app} crashed playing video it could not show behind another window"
+            summary += (f" ({detail})" if detail else "") + f", seen in the {c.seen_in}"
+            notes.append(Finding(CRASH_COVERED, when, summary, evidence, where))
             continue
         summary = (
             f"{c.app} crashed" + (f" ({detail})" if detail else "") + f", seen in the {c.seen_in}"
