@@ -1,10 +1,11 @@
 """Is the TV working? What the TV's programs left behind, read for problems.
 
 The fix pass sends a fixer at what a gate says is red and nothing else, and no CI gate can
-see a crash on this PC. So the local tier (`scripts/e2e.py`, nightly on this PC) runs
-`tests/test_health.py`, which calls `check()`: every problem since the window opened
-becomes a red test, and the evidence goes to `logs/runtime-health.json`, the artifact the
-fixer starts from.
+see a crash on this PC. So devkit runs `scripts/health.py` on this PC every half hour,
+right after its deploy (the runtime health contract of `.claude/rules/local-e2e.md`), and
+that calls `main()`: every problem since the window opened is a `FAILED <id>` line, the id
+the kind and where (`finding_id`), never a time or a count, so forty of one crash are one
+fixer; the evidence goes to `logs/runtime-health.json`, the artifact the fixer starts from.
 
 What counts as a problem:
 
@@ -21,8 +22,10 @@ What counts as a problem:
   controller that talks to the wrong screen, which is what the person sees.
 - **helper-down**: the tray helper is not running, so nothing above is being recorded.
 
-The window is the last `WINDOW`, cut at the moment the installed helper was built: a
-deployed fix makes what came before it history, not a finding.
+The window is the last `WINDOW`, cut at `DEVKIT_HEALTH_SINCE` (when this machine installed
+the code it runs now) when devkit sets it, else at the moment the installed helper was
+built: a deployed fix makes what came before it history, not a finding. A PC that never
+ran the helper (none installed, no log) is healthy: there is nothing of it to read.
 
     python -m tvshell.health            # check, write the artifact, exit 1 on any problem
 """
@@ -31,12 +34,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -78,6 +82,10 @@ LINE = re.compile(
     r"(?: (INFO|WARN|ERROR) +(\S+\[\d+\]))? (.*)$"
 )
 KODI_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+ ")
+# Set by devkit's runtime health job: when this machine installed the code it runs now.
+SINCE_ENV = "DEVKIT_HEALTH_SINCE"
+# A note, not a kind: the helper never ran on this PC, so there is nothing to check.
+NOT_RUN = "not-run-here"
 
 
 @dataclass(frozen=True)
@@ -105,6 +113,34 @@ class Finding:
     when: str
     summary: str
     evidence: list[str] = field(default_factory=list)
+    # Where it happened, stable across recurrences: never a time, a count or a pid.
+    where: str = ""
+
+    @property
+    def id(self) -> str:
+        return finding_id(self.kind, self.where)
+
+
+def finding_id(kind: str, where: str) -> str:
+    """A finding's `FAILED` id: the kind and where, with no whitespace in it. Pure."""
+    place = re.sub(r"\s+", "-", where.strip()) or "tvshell"
+    return f"health::{kind}::{place}"
+
+
+def crash_place(app: str, module: str, code: str) -> str:
+    """Where a crash happened: the app, the faulting module and the exception code. Pure."""
+    return "/".join(x.lower() for x in (app, module or "unknown-module", code or "unknown-code"))
+
+
+def error_place(source: str, message: str) -> str:
+    """Where an ERROR came from: the role without its pid, and the message's shape. Pure.
+
+    The shape is the message with its numbers taken out, so the same defect logged at
+    another time, for another pid or another window handle keeps one id."""
+    role = re.sub(r"\[\d+\]$", "", source) or "unknown"
+    shape = re.sub(r"\d+", "#", message)
+    digest = hashlib.sha1(shape.encode("utf-8"), usedforsecurity=False).hexdigest()
+    return f"{role}/{digest[:10]}"
 
 
 def parse_log(lines: Iterable[str]) -> list[Entry]:
@@ -243,15 +279,16 @@ def crash_findings(
         )
         evidence = kodi_context(c.when, logs) if c.app.lower() == "kodi.exe" else []
         when = c.when.strftime(STAMP)
+        where = crash_place(c.app, c.module, c.code)
         if after_shutdown(evidence):
             summary = f"{c.app} crashed after it finished shutting down"
             summary += (f" ({detail})" if detail else "") + f", seen in the {c.seen_in}"
-            notes.append(Finding(CRASH_ON_EXIT, when, summary, evidence))
+            notes.append(Finding(CRASH_ON_EXIT, when, summary, evidence, where))
             continue
         summary = (
             f"{c.app} crashed" + (f" ({detail})" if detail else "") + f", seen in the {c.seen_in}"
         )
-        found.append(Finding(CRASH, when, summary, evidence))
+        found.append(Finding(CRASH, when, summary, evidence, where))
     return found, notes
 
 
@@ -268,7 +305,13 @@ def error_findings(entries: Sequence[Entry]) -> list[Finding]:
             f" ({len(same)} times, last {same[-1].when.strftime(STAMP)})" if len(same) > 1 else ""
         )
         found.append(
-            Finding(ERROR, first.when.strftime(STAMP), first.message[:300] + times, [first.message])
+            Finding(
+                ERROR,
+                first.when.strftime(STAMP),
+                first.message[:300] + times,
+                [first.message],
+                error_place(first.source, first.message),
+            )
         )
     return found
 
@@ -282,18 +325,47 @@ def focus_finding(entries: Sequence[Entry]) -> Finding | None:
         return None
     summary = f"Windows refused {len(refused)} of {tried} focus changes the helper asked for"
     return Finding(
-        FOCUS, refused[-1].when.strftime(STAMP), summary, [e.message for e in refused[-20:]]
+        FOCUS,
+        refused[-1].when.strftime(STAMP),
+        summary,
+        [e.message for e in refused[-20:]],
+        "helper/focus-refused",
     )
 
 
-def window_start(now: _dt.datetime, installed: Path) -> _dt.datetime:
-    """The last `WINDOW`, cut at the installed helper's build: what came before a fix is history."""
+def since_from_env(env: Mapping[str, str]) -> _dt.datetime | None:
+    """`SINCE_ENV` as local time with no zone, the way the logs are stamped; None when it is
+    absent or unreadable. Pure."""
+    raw = env.get(SINCE_ENV, "").strip()
+    try:
+        moment = _dt.datetime.fromisoformat(raw) if raw else None
+    except ValueError:
+        return None
+    if moment and moment.tzinfo:
+        moment = moment.astimezone().replace(tzinfo=None)
+    return moment
+
+
+def window_start(
+    now: _dt.datetime, installed: Path, since: _dt.datetime | None = None
+) -> _dt.datetime:
+    """The last `WINDOW`, cut at `since` (devkit's install time) when given, else at the
+    installed helper's build: what came before a fix is history."""
     start = now - WINDOW
+    if since is not None:
+        return max(start, since)
     try:
         built = _dt.datetime.fromtimestamp(installed.stat().st_mtime)
     except OSError:
         return start
     return max(start, built)
+
+
+def ran_here(installed: Path, log_dir: Path) -> bool:
+    """Whether the helper ever ran on this PC: it is installed, or it left a log."""
+    return installed.exists() or any(
+        (log_dir / name).exists() for name in ("tvshell.log", "tvshell.old.log")
+    )
 
 
 def read_entries(log_dir: Path, since: _dt.datetime) -> list[Entry]:
@@ -317,16 +389,29 @@ class Report:
         return [f for f in self.findings if f.kind == kind]
 
 
+@dataclass(frozen=True)
+class Places:
+    """Where the TV's programs leave what `check` reads."""
+
+    log_dir: Path = LOG_DIR
+    kodi_dir: Path = KODI_DIR
+    installed: Path = INSTALL_DIR / "TvShell.exe"
+
+
 def check(
     now: _dt.datetime | None = None,
-    log_dir: Path = LOG_DIR,
-    kodi_dir: Path = KODI_DIR,
-    installed: Path = INSTALL_DIR / "TvShell.exe",
+    places: Places | None = None,
     events: Callable[[_dt.datetime], list[Crash]] = read_crash_events,
     helpers: Callable[[], list[int]] = processes.running_helpers,
+    cut: _dt.datetime | None = None,
 ) -> Report:
     now = now or _dt.datetime.now().replace(microsecond=0)
-    since = window_start(now, installed)
+    places = places or Places()
+    log_dir, kodi_dir = places.log_dir, places.kodi_dir
+    since = window_start(now, places.installed, cut)
+    if not ran_here(places.installed, log_dir):
+        note = Finding(NOT_RUN, now.strftime(STAMP), "TvShell was never run on this PC")
+        return Report(since.strftime(STAMP), now.strftime(STAMP), [], [note])
     crashes = merge_crashes(events(since), crash_dumps(kodi_dir, since))
     entries = read_entries(log_dir, since)
     crashed, notes = crash_findings(crashes, kodi_logs(kodi_dir, log_dir))
@@ -336,19 +421,25 @@ def check(
         findings.append(focus)
     if not helpers():
         findings.append(
-            Finding(HELPER_DOWN, now.strftime(STAMP), "the TvShell tray helper is not running")
+            Finding(
+                HELPER_DOWN,
+                now.strftime(STAMP),
+                "the TvShell tray helper is not running",
+                where="helper/tray",
+            )
         )
     return Report(since.strftime(STAMP), now.strftime(STAMP), findings, notes)
 
 
-def write_artifact(report: Report, path: Path = ARTIFACT) -> Path:
+def write_artifact(report: Report, path: Path | None = None) -> Path:
+    path = path or ARTIFACT  # read at call time, so a test's ARTIFACT is the one written
     path.parent.mkdir(parents=True, exist_ok=True)
     body = {
         "since": report.since,
         "checked": report.checked,
         "logs": {"helper": str(LOG_DIR / "tvshell.log"), "kodi": str(KODI_DIR / "kodi.log")},
-        "findings": [asdict(f) for f in report.findings],
-        "notes": [asdict(f) for f in report.notes],
+        "findings": [{"id": f.id, **asdict(f)} for f in report.findings],
+        "notes": [{"id": f.id, **asdict(f)} for f in report.notes],
     }
     path.write_text(json.dumps(body, indent=2), encoding="utf-8")
     return path
@@ -360,12 +451,22 @@ def describe(findings: Sequence[Finding], artifact: Path) -> str:
     return "\n".join([*lines, f"evidence: {artifact}"])
 
 
-def main(argv: list[str] | None = None) -> int:
+def failed_lines(findings: Sequence[Finding]) -> list[str]:
+    """One `FAILED <id> - <summary>` line per id, as the health contract reads them. Pure.
+
+    Two findings with one id (the same crash at two times) are one line: one fixer."""
+    lines: dict[str, str] = {}
+    for f in findings:
+        lines.setdefault(f.id, f"FAILED {f.id} - {f.summary} (last at {f.when})")
+    return list(lines.values())
+
+
+def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args(argv)
-    report = check()
+    report = check(cut=since_from_env(os.environ if env is None else env))
     path = write_artifact(report)
-    for f in report.findings:
-        print(f"{f.kind}: {f.when} {f.summary}")
+    for line in failed_lines(report.findings):
+        print(line)
     for f in report.notes:
         print(f"note: {f.kind}: {f.when} {f.summary}")
     print(f"health: {len(report.findings)} problem(s) since {report.since}; details in {path}")
