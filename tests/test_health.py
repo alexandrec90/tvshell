@@ -3,8 +3,6 @@ import json
 import os
 import subprocess
 
-import pytest
-
 from tvshell import health
 
 T = dt.datetime(2026, 11, 21, 11, 35, 44)
@@ -241,9 +239,7 @@ def make_check(tmp_path, log: str = "", crashes=(), helpers=(1,), kodi_log: str 
     (kodi_dir / "kodi.log").write_text(kodi_log)
     return health.check(
         now=T,
-        log_dir=log_dir,
-        kodi_dir=kodi_dir,
-        installed=tmp_path / "none.exe",
+        places=health.Places(log_dir, kodi_dir, tmp_path / "none.exe"),
         events=lambda since: list(crashes),
         helpers=lambda: list(helpers),
     )
@@ -319,42 +315,172 @@ def test_write_artifact_and_describe(tmp_path):
     path = health.write_artifact(report, tmp_path / "logs" / "runtime-health.json")
     body = json.loads(path.read_text())
     assert body["findings"] == [
-        {"kind": "crash", "when": "t", "summary": "kodi.exe crashed", "evidence": ["line"]}
+        {
+            "id": "health::crash::tvshell",
+            "kind": "crash",
+            "when": "t",
+            "summary": "kodi.exe crashed",
+            "evidence": ["line"],
+            "where": "",
+        }
     ]
     assert body["notes"] == [
-        {"kind": "crash-on-exit", "when": "t", "summary": "kodi.exe crashed after", "evidence": []}
+        {
+            "id": "health::crash-on-exit::tvshell",
+            "kind": "crash-on-exit",
+            "when": "t",
+            "summary": "kodi.exe crashed after",
+            "evidence": [],
+            "where": "",
+        }
     ]
     assert health.describe(report.findings, path) == f"t kodi.exe crashed\nevidence: {path}"
 
 
 def test_main_exit_code_follows_findings(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(health, "ARTIFACT", tmp_path / "h.json")
-    monkeypatch.setattr(health, "check", lambda: health.Report("a", "b", []))
-    assert health.main([]) == 0
+    monkeypatch.setattr(health, "check", lambda cut=None: health.Report("a", "b", []))
+    assert health.main([], env={}) == 0
     noted = health.Report("a", "b", [], [health.Finding("crash-on-exit", "t", "after")])
-    monkeypatch.setattr(health, "check", lambda: noted)
-    assert health.main([]) == 0
-    assert "note: crash-on-exit: t after" in capsys.readouterr().out
+    monkeypatch.setattr(health, "check", lambda cut=None: noted)
+    assert health.main([], env={}) == 0
+    out = capsys.readouterr().out
+    assert "note: crash-on-exit: t after" in out
+    assert "FAILED" not in out
+    boom = health.Finding("error", "t", "boom", where="helper/abc")
+    monkeypatch.setattr(health, "check", lambda cut=None: health.Report("a", "b", [boom]))
+    assert health.main([], env={}) == 1
+    assert "FAILED health::error::helper/abc - boom (last at t)" in capsys.readouterr().out
+
+
+def test_main_cuts_the_window_at_devkit_health_since(monkeypatch, tmp_path):
+    monkeypatch.setattr(health, "ARTIFACT", tmp_path / "h.json")
+    seen = []
     monkeypatch.setattr(
-        health, "check", lambda: health.Report("a", "b", [health.Finding("error", "t", "boom")])
+        health, "check", lambda cut=None: seen.append(cut) or health.Report("a", "b", [])
     )
-    assert health.main([]) == 1
-    assert "error: t boom" in capsys.readouterr().out
+    health.main([], env={"DEVKIT_HEALTH_SINCE": "2026-11-21T10:00:00"})
+    health.main([], env={})
+    assert seen == [dt.datetime(2026, 11, 21, 10, 0), None]
 
 
-# --- this PC: run nightly by scripts/e2e.py -----------------------------------------------
-# One test per kind, so each problem is its own signature for the fix pass.
+# --- ids: the kind and where, stable across recurrences -----------------------------------
 
 
-@pytest.fixture(scope="module")
-def live():
-    report = health.check()
-    return report, health.write_artifact(report)
+def test_finding_id_has_no_whitespace_and_a_default_place():
+    assert health.finding_id("crash", "kodi.exe/a b/0x1") == "health::crash::kodi.exe/a-b/0x1"
+    assert health.finding_id("focus", "") == "health::focus::tvshell"
 
 
-@pytest.mark.local
-@pytest.mark.parametrize("kind", health.KINDS)
-def test_the_tv_is_healthy(live, kind):
-    report, artifact = live
-    problems = report.of(kind)
-    assert not problems, health.describe(problems, artifact)
+def test_crash_place_names_app_module_and_code_never_a_time():
+    assert health.crash_place("Kodi.exe", "VCRUNTIME140.dll", "0xC0000005") == (
+        "kodi.exe/vcruntime140.dll/0xc0000005"
+    )
+    # a dump carries neither, and its file name holds a time: that never reaches the id
+    assert health.crash_place("kodi.exe", "", "") == "kodi.exe/unknown-module/unknown-code"
+
+
+def test_error_place_ignores_the_pid_and_numbers_in_the_message():
+    a = health.error_place("helper[123]", "Kodi crashed (exit 0xC0000005) at 11:35")
+    b = health.error_place("helper[9]", "Kodi crashed (exit 0xC0000006) at 12:01")
+    c = health.error_place("helper[9]", "something else broke")
+    d = health.error_place("kodi-launcher[9]", "Kodi crashed (exit 0xC0000005) at 11:35")
+    assert a == b
+    assert a.startswith("helper/")
+    assert len({a, c, d}) == 3
+    assert health.error_place("", "x").startswith("unknown/")
+
+
+def test_every_kind_of_finding_has_a_stable_id(tmp_path):
+    log = (
+        "2026-11-21 11:35:50.000 ERROR helper[1] Kodi crashed (exit 0xC0000005)\n"
+        "2026-11-21 11:35:51.000 ERROR helper[2] Kodi crashed (exit 0xC0000005)\n"
+    )
+    crash = health.Crash(T, "kodi.exe", "x.dll", "0xc0000005", "Windows Application log")
+    report = make_check(tmp_path, log, crashes=[crash], helpers=())
+    ids = [f.id for f in report.findings]
+    assert ids[0] == "health::crash::kodi.exe/x.dll/0xc0000005"
+    assert ids[1].startswith("health::error::helper/")
+    assert ids[2] == "health::helper-down::helper/tray"
+    refused = [entry("focus refused", seconds=i) for i in range(6)]
+    assert health.focus_finding(refused).id == "health::focus::helper/focus-refused"
+
+
+def test_failed_lines_one_per_id():
+    one = health.Finding("crash", "t1", "kodi.exe crashed", where="kodi.exe/x/0x1")
+    again = health.Finding("crash", "t2", "kodi.exe crashed", where="kodi.exe/x/0x1")
+    other = health.Finding("helper-down", "t3", "down", where="helper/tray")
+    assert health.failed_lines([one, again, other]) == [
+        "FAILED health::crash::kodi.exe/x/0x1 - kodi.exe crashed (last at t1)",
+        "FAILED health::helper-down::helper/tray - down (last at t3)",
+    ]
+
+
+# --- the window ---------------------------------------------------------------------------
+
+
+def test_since_from_env():
+    assert health.since_from_env({}) is None
+    assert health.since_from_env({"DEVKIT_HEALTH_SINCE": ""}) is None
+    assert health.since_from_env({"DEVKIT_HEALTH_SINCE": "not a time"}) is None
+    assert health.since_from_env({"DEVKIT_HEALTH_SINCE": "2026-11-21T10:00:00"}) == dt.datetime(
+        2026, 11, 21, 10, 0
+    )
+    zoned = dt.datetime(2026, 11, 21, 15, 0, tzinfo=dt.timezone.utc)
+    got = health.since_from_env({"DEVKIT_HEALTH_SINCE": zoned.isoformat()})
+    assert got is not None
+    assert got.tzinfo is None
+    assert got == zoned.astimezone().replace(tzinfo=None)
+
+
+def test_window_start_prefers_devkit_since_over_the_build(tmp_path):
+    exe = tmp_path / "TvShell.exe"
+    exe.write_bytes(b"x")
+    os.utime(exe, (at(-3600).timestamp(),) * 2)
+    assert health.window_start(T, exe, at(-60)) == at(-60)
+    assert health.window_start(T, exe, at(-7200)) == at(-7200)  # before the build: still since
+    assert health.window_start(T, exe, at(-90000)) == T - health.WINDOW
+
+
+def test_check_cuts_at_the_given_since(tmp_path):
+    log = "2026-11-21 11:00:00.000 ERROR helper[1] old defect\n"
+    log_dir, kodi_dir = tmp_path / "TvShell", tmp_path / "Kodi"
+    log_dir.mkdir()
+    kodi_dir.mkdir()
+    (log_dir / "tvshell.log").write_text(log)
+
+    def run(cut):
+        return health.check(
+            now=T,
+            places=health.Places(log_dir, kodi_dir, tmp_path / "none.exe"),
+            events=lambda since: [],
+            helpers=lambda: [1],
+            cut=cut,
+        )
+
+    assert [f.kind for f in run(None).findings] == ["error"]
+    later = run(dt.datetime(2026, 11, 21, 11, 30))
+    assert later.findings == []
+    assert later.since == "2026-11-21 11:30:00"
+
+
+def test_check_is_healthy_on_a_pc_that_never_ran_the_helper(tmp_path):
+    crash = health.Crash(T, "kodi.exe", "", "", "Windows Application log")
+    report = health.check(
+        now=T,
+        places=health.Places(tmp_path / "TvShell", tmp_path / "Kodi", tmp_path / "TvShell.exe"),
+        events=lambda since: [crash],
+        helpers=lambda: [],
+    )
+    assert report.findings == []
+    assert [n.kind for n in report.notes] == ["not-run-here"]
+
+
+def test_ran_here(tmp_path):
+    exe, logs = tmp_path / "TvShell.exe", tmp_path / "TvShell"
+    assert not health.ran_here(exe, logs)
+    logs.mkdir()
+    (logs / "tvshell.old.log").write_text("")
+    assert health.ran_here(exe, logs)
+    exe.write_bytes(b"x")
+    assert health.ran_here(exe, tmp_path / "nowhere")

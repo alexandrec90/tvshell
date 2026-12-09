@@ -198,15 +198,20 @@ through `$DEVKIT_DIR`), so the health check goes red on its ERROR and devkit's f
 sends a fixer within minutes, instead of after the PC next sits idle.
 
 `tvshell/health.py` reads all of that, plus the Windows Application log's crash events,
-and the `local` tier runs it nightly (`tests/test_health.py`), one test per kind of
-problem: a crash, an ERROR line, Windows refusing most focus changes, the helper not
-running. That is how a problem on the TV reaches the fix pass with nobody reporting it.
+and devkit runs it every half hour on this PC as `scripts/health.py` (the runtime health
+contract in `.claude/rules/local-e2e.md`), right after its deploy, idle PC or not. Each
+problem is a `FAILED health::<kind>::<where>` line: a crash (app, module, exception code),
+an ERROR line (role and the message with its numbers taken out), Windows refusing most
+focus changes, the helper not running. No time, count or pid is in the id, so forty of
+one crash send one fixer. That is how a problem on the TV reaches the fix pass with
+nobody reporting it; the `local` e2e tier no longer runs it, or each crash went twice.
 A Kodi crash after Kodi's own last log line ("Exiting the application...") is a WARN and
 a note in the artifact, not a crash: Kodi 21.3 corrupts its heap in its final teardown on
 most exits, after saving everything, and only Kodi can fix that.
 The evidence is in `logs/runtime-health.json`; `python -m tvshell.health` runs it by hand.
-The window is the last 24 hours, cut at the installed helper's build time, so a deployed
-fix clears what came before it. Log an ERROR only for what a fixer should act on, or the
+The window is the last 24 hours, cut at `DEVKIT_HEALTH_SINCE` (when devkit installed the
+code it runs) when set, else at the installed helper's build time, so a deployed fix
+clears what came before it. A PC that never ran the helper is healthy. Log an ERROR only for what a fixer should act on, or the
 tier stays red over noise.
 
 ## Commands
@@ -218,8 +223,8 @@ python -m tvshell.verify                    # is the TV side right, right now? r
 python -m tvshell.steam_shortcuts --vdf <Steam userdata/<id>/config/shortcuts.vdf>   # Steam closed
 python -m tvshell.kodi install <addon id>   # Kodi running; answers its prompts
 python -m tvshell.slyguy set max_bandwidth 0.7   # Kodi closed
-python -m tvshell.health                    # the TV's last 24 h: crashes, errors, focus
-python scripts/e2e.py                       # the local tier: the TV is healthy, the desk is primary
+python scripts/health.py                    # the TV's last 24 h: crashes, errors, focus (devkit's half-hourly run)
+python scripts/e2e.py                       # the local tier: the desk is primary, the TV is found
 python scripts/e2e.py --ci                  # the CI tier: the helper compiles and its tests pass
 ```
 
@@ -271,9 +276,9 @@ here is a fork that will disagree with it the first time either is edited.
 - **No test touches the real Steam, Kodi or Windows.** Kodi's sockets are faked with a
   local TCP/UDP server on port 0 (`tests/test_kodi.py`); Steam's file and SlyGuy's
   database live in `tmp_path`; process listing and `taskkill` are monkeypatched.
-- **`local` marks what needs this PC**: the runtime health check against the real logs
-  and event log, and the installed helper's read of the real displays. `addopts`
-  deselects it; `scripts/e2e.py` runs it.
+- **`local` marks what needs this PC**: the installed helper's read of the real displays.
+  `addopts` deselects it; `scripts/e2e.py` runs it. The runtime health check is not a
+  test: `scripts/health.py` runs it, and `tests/test_health*.py` test its logic on fakes.
 - **`ci_e2e` marks what needs only Windows and `csc.exe`**: compiling the helper and every
   test that runs it, which a `windows-latest` runner has. `addopts` deselects it;
   `scripts/e2e.py --ci` runs it, in the `E2E` job of `.github/workflows/pr-gate.yml` on

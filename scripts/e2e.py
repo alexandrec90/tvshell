@@ -4,8 +4,9 @@
 The contract `.claude/rules/local-e2e.md` states, which devkit's nightly `devkit-local-e2e`
 job runs in this checkout: exit 0 green, anything else red, each failure printed as a
 `FAILED <id>` line. With no flag it runs the tests marked `local`, which need this PC and
-its TV: the runtime health check (`tvshell/health.py`) reads this PC's own logs and crash
-events, and the installed helper reads this PC's real displays.
+its TV: the installed helper reads this PC's real displays. The runtime health check
+(`tvshell/health.py`) is not here: devkit runs it every half hour as `scripts/health.py`,
+so a crash on the TV is sent to a fixer once, not once from each.
 
 `--ci` runs the tests marked `ci_e2e` instead, with the same contract: what needs only
 Windows and the .NET Framework C# compiler a `windows-latest` runner has, which is every
@@ -32,8 +33,7 @@ no `.venv` yet, a bare `uv run` builds one without it and the run ends
 **The scheduled run then installs the merged helper**, when the one on the TV is from any
 other source. A deploy by hand comes from a branch, so it can put back a helper without
 fixes another branch merged, and a merge by itself installs nothing: five merged changes
-once sat uninstalled for a day while the crash one of them prevents kept happening. After
-the tests, not before, because the health check reads only what the installed build did.
+once sat uninstalled for a day while the crash one of them prevents kept happening.
 Only in the checkout itself with `helper/` as on `origin/main`: never from a worktree, where a
 fixer runs this same script on work in progress, and never under `--ci`.
 
