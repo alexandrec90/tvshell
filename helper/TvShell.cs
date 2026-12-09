@@ -1611,13 +1611,64 @@ static class N {
     public static bool Focus(IntPtr h) {
         var fg = GetForegroundWindow();
         if (fg == h) return true;
-        uint fgThread = GetWindowThreadProcessId(fg, IntPtr.Zero), me = GetCurrentThreadId();
-        bool att = fgThread != 0 && fgThread != me && AttachThreadInput(me, fgThread, true);
+        uint me = GetCurrentThreadId(), fgThread = AttachTarget(fg, me);
+        if (fgThread == 0 && fg != IntPtr.Zero && GetWindowThreadProcessId(fg, IntPtr.Zero) != me) {
+            uint pid; GetWindowThreadProcessId(fg, out pid);
+            Cfg.Log("focus: the focused window 0x" + fg.ToInt64().ToString("X") + " (pid " + pid + ") is not answering -> focusing without attaching to it");
+        }
+        bool att = fgThread != 0 && AttachThreadInput(me, fgThread, true);
         BringWindowToTop(h); SetForegroundWindow(h);
         if (att) AttachThreadInput(me, fgThread, false);
         if (Landed(h, GetForegroundWindow)) return true;
         SwitchToThisWindow(h, true);
         return Landed(h, GetForegroundWindow);
+    }
+    // The thread Focus attaches its input to: the focused window's, 0 for none. Attached, the
+    // switch waits for that thread to take its deactivation, and a game that is busy (the game
+    // changing screens answers nothing for 10 s) held the helper's thread 8 to 11 s on
+    // 2026-12-08 and 12-09, every press and focus change behind it. So a window that does not
+    // answer within 250 ms is not attached to; Windows may then refuse the switch, which
+    // Focus reports, rather than hang on it.
+    public static uint AttachTarget(IntPtr fg, uint me) {
+        uint t = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, IntPtr.Zero);
+        if (t == 0 || t == me) return 0;
+        return Answers(fg, 250) ? t : 0;
+    }
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    // Whether the window's thread handles a message within `ms` (WM_NULL; a hung one at once not).
+    public static bool Answers(IntPtr h, uint ms) {
+        IntPtr r;
+        return SendMessageTimeout(h, 0 /*WM_NULL*/, IntPtr.Zero, IntPtr.Zero, 0x1 | 0x2 /*SMTO_BLOCK|SMTO_ABORTIFHUNG*/, ms, out r) != IntPtr.Zero;
+    }
+    // `TvShell.exe focus-attach-busy`: AttachTarget against a window whose thread stops answering
+    // for 3 s, as the game's does while it changes screens. 0: not attached to it while busy,
+    // decided in under 1 s, and attached once it answers; 1: attached to the busy thread (the
+    // stall); 2: the decision waited; 3: not attached to an answering thread.
+    public static int AttachBusyCli() {
+        IntPtr h = IntPtr.Zero; uint thread = 0;
+        var ready = new ManualResetEvent(false);
+        var t = new Thread(() => {
+            var f = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                Bounds = new Rectangle(0, 0, 200, 150), ShowInTaskbar = false, Opacity = 0 };
+            f.Show(); h = f.Handle; thread = GetCurrentThreadId(); ready.Set();
+            Thread.Sleep(3000);   // busy: no message is handled
+            var until = DateTime.Now.AddSeconds(3);
+            while (DateTime.Now < until) { Application.DoEvents(); Thread.Sleep(20); }
+            f.Close();
+        });
+        t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
+        ready.WaitOne();
+        var since = Stopwatch.StartNew();
+        uint me = GetCurrentThreadId();
+        var sw = Stopwatch.StartNew();
+        uint busy = AttachTarget(h, me);
+        long took = sw.ElapsedMilliseconds;
+        Thread.Sleep((int)Math.Max(0, 4000 - since.ElapsedMilliseconds));
+        uint answering = AttachTarget(h, me);
+        t.Join();
+        if (busy != 0) return 1;
+        if (took >= 1000) return 2;
+        return answering == thread && thread != 0 ? 0 : 3;
     }
     // A focus change completes asynchronously: mid-switch the foreground is no window at all, and
     // the target gets it some ms later. Reading it at once logged "refused (focus stays with no
@@ -1730,6 +1781,7 @@ static class Program {
         if (mode == "tile-launcher") return Launcher.TileLauncherCli(args);
         if (mode == "focus-landed") return N.LandedCli(args);
         if (mode == "place-busy") return N.PlaceBusyCli();
+        if (mode == "focus-attach-busy") return N.AttachBusyCli();
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
