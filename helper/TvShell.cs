@@ -95,15 +95,27 @@ static class Cfg {
     // Kodi's last log line, once it has saved its settings and the EPG and unloaded everything.
     // Must match KODI_EXITED in tvshell/health.py.
     public const string KodiExitedLine = "Exiting the application...";
+    // What Kodi 21.3 logs while it plays video behind another window and cannot present a frame,
+    // the line it is on when that crashes it. Must match KODI_COVERED in tvshell/health.py.
+    public const string KodiCoveredLine = "OutputPicture - timeout waiting for buffer";
     // Whether an app's log ends with `line`: the app got that far before it went.
     public static bool LogEndsWith(string path, string line) {
+        var last = LastLogLine(path);
+        return last != null && last.EndsWith(line, StringComparison.Ordinal);
+    }
+    // Whether the last line of an app's log holds `text`: what the app was doing when it went.
+    public static bool LastLogLineHas(string path, string text) {
+        var last = LastLogLine(path);
+        return last != null && last.IndexOf(text, StringComparison.Ordinal) >= 0;
+    }
+    static string LastLogLine(string path) {
         try {
             using (var s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                 s.Seek(Math.Max(0, s.Length - 4096), SeekOrigin.Begin);
                 var tail = new StreamReader(s).ReadToEnd().TrimEnd();
-                return tail.EndsWith(line, StringComparison.Ordinal);
+                return tail.Substring(tail.LastIndexOf('\n') + 1);
             }
-        } catch { return false; }
+        } catch { return null; }
     }
 
     public static string ExitOf(Process p) {
@@ -113,18 +125,24 @@ static class Cfg {
 
 // How a TV app ended, from its exit code and its own log.
 static class AppExit {
-    public enum Kind { Closed = 0, CrashedAfterShutdown = 1, Crashed = 2 }
+    public enum Kind { Closed = 0, CrashedAfterShutdown = 1, Crashed = 2, CrashedCovered = 3 }
     // Kodi 21.3 crashes in its last teardown on most exits, after it has saved everything and
-    // logged `exitedLine`: Kodi's defect, which nothing here can fix.
-    public static Kind Judge(int code, string log, string exitedLine) {
+    // logged `exitedLine`: Kodi's defect, which nothing here can fix. It also crashes playing
+    // video behind the game, stuck on `coveredLine`: Kodi's defect too, which the owner accepts
+    // rather than have covered video stopped (StopVideoWhenCovered is off by their choice).
+    public static Kind Judge(int code, string log, string exitedLine, string coveredLine = null) {
         if (!Cfg.IsCrash(code)) return Kind.Closed;
-        return log != null && exitedLine != null && Cfg.LogEndsWith(log, exitedLine) ? Kind.CrashedAfterShutdown : Kind.Crashed;
+        if (log == null) return Kind.Crashed;
+        if (exitedLine != null && Cfg.LogEndsWith(log, exitedLine)) return Kind.CrashedAfterShutdown;
+        if (coveredLine != null && Cfg.LastLogLineHas(log, coveredLine)) return Kind.CrashedCovered;
+        return Kind.Crashed;
     }
-    // `TvShell.exe app-exit <exit code> <log> <exited line>`: exits with the Kind, 254 on bad arguments.
+    // `TvShell.exe app-exit <exit code> <log> <exited line> [<covered line>]`: exits with the
+    // Kind, 254 on bad arguments.
     public static int Cli(string[] args) {
         int code;
-        if (args.Length != 4 || !int.TryParse(args[1], out code)) return 254;
-        return (int)Judge(code, args[2], args[3]);
+        if ((args.Length != 4 && args.Length != 5) || !int.TryParse(args[1], out code)) return 254;
+        return (int)Judge(code, args[2], args[3], args.Length == 5 ? args[4] : null);
     }
 }
 
@@ -2277,9 +2295,9 @@ static class KodiLauncher {
             string how = Cfg.ExitOf(kodi);
             int code; try { code = kodi.ExitCode; } catch { code = 0; }
             restarts.RemoveAll(t => DateTime.Now - t > RestartWindow);
-            var kind = AppExit.Judge(code, Cfg.KodiLog, Cfg.KodiExitedLine);
+            var kind = AppExit.Judge(code, Cfg.KodiLog, Cfg.KodiExitedLine, Cfg.KodiCoveredLine);
             if (!ShouldRestart(kind, restarts.Count)) {
-                if (kind == AppExit.Kind.Crashed)
+                if (kind == AppExit.Kind.Crashed || kind == AppExit.Kind.CrashedCovered)
                     Cfg.Warn("kodi launcher: Kodi crashed (" + how + ") again after " + restarts.Count + " restarts in "
                         + (int)RestartWindow.TotalMinutes + " min -> left down, the tile ends");
                 else Cfg.Log("kodi launcher: Kodi exited (" + how + "), the tile ends");
@@ -2303,7 +2321,7 @@ static class KodiLauncher {
     const int MaxRestarts = 3, RestartDelaySeconds = 5;
     static readonly TimeSpan RestartWindow = TimeSpan.FromMinutes(15);
     public static bool ShouldRestart(AppExit.Kind kind, int restartsInWindow) {
-        return kind == AppExit.Kind.Crashed && restartsInWindow < MaxRestarts;
+        return (kind == AppExit.Kind.Crashed || kind == AppExit.Kind.CrashedCovered) && restartsInWindow < MaxRestarts;
     }
 
     // `TvShell.exe kodi-restart <exit code> <log> <restarts in the window>`: ShouldRestart for that
@@ -2311,7 +2329,7 @@ static class KodiLauncher {
     public static int RestartCli(string[] args) {
         int code, n;
         if (args.Length != 4 || !int.TryParse(args[1], out code) || !int.TryParse(args[3], out n) || n < 0) return 254;
-        return ShouldRestart(AppExit.Judge(code, args[2], Cfg.KodiExitedLine), n) ? 1 : 0;
+        return ShouldRestart(AppExit.Judge(code, args[2], Cfg.KodiExitedLine, Cfg.KodiCoveredLine), n) ? 1 : 0;
     }
 
 
@@ -3137,7 +3155,7 @@ class Helper : Form {
     // ExitedLine is the last line the app logs once it has finished shutting down.
     // StopVideoWhenCovered: see KeepTvApp; CoveredSince and StopChecking are its state.
     class TvApp {
-        public string Name, CrashLog, ExitedLine; public Func<IntPtr> Find; public bool Borderless, StopVideoWhenCovered;
+        public string Name, CrashLog, ExitedLine, CoveredLine; public Func<IntPtr> Find; public bool Borderless, StopVideoWhenCovered;
         public bool Running, FocusPending, CoveredLogged; public Process Proc;
         public DateTime CoveredSince = DateTime.MinValue; public volatile bool StopChecking;
         // When its window went, and whether the game had focus then: a crashed Kodi is restarted
@@ -3150,9 +3168,10 @@ class Helper : Form {
         // Kodi runs windowed (its own monitor switching is unreliable): strip the border and make its
         // drawing area exactly cover the TV, so it renders full-screen there.
         // StopVideoWhenCovered is off by the owner's choice (2026-11-25): a programme playing behind
-        // the game is listened to, and stopping it cut that off. Covered video can crash Kodi 21.3;
-        // the health check reports each crash. Setting it back to true restores the guard.
-        new TvApp { Name = "Kodi", Find = KodiWindow, Borderless = true, StopVideoWhenCovered = false, CrashLog = Cfg.KodiLog, ExitedLine = Cfg.KodiExitedLine },
+        // the game is listened to, and stopping it cut that off. Covered video can crash Kodi 21.3:
+        // its launcher restarts it, and the crash is a WARN (CoveredLine), the cost the owner chose.
+        // Setting it back to true restores the guard.
+        new TvApp { Name = "Kodi", Find = KodiWindow, Borderless = true, StopVideoWhenCovered = false, CrashLog = Cfg.KodiLog, ExitedLine = Cfg.KodiExitedLine, CoveredLine = Cfg.KodiCoveredLine },
         // BackWhenTV's app opens borderless full-screen on the primary display: same treatment.
         new TvApp { Name = "BackWhenTV app", Find = BackWhenApp.Window, Borderless = true },
     }.Concat(WebApp.All.Select(a => new TvApp { Name = a.Name, Find = a.Window, Borderless = false })).ToList();
@@ -3169,11 +3188,16 @@ class Helper : Form {
             try { how = Cfg.ExitOf(p); code = p.ExitCode; }
             catch (Exception ex) { how = "exit code unknown: " + ex.Message; code = 0; }
             p.Dispose();
-            var kind = AppExit.Judge(code, a.CrashLog, a.ExitedLine);
+            var kind = AppExit.Judge(code, a.CrashLog, a.ExitedLine, a.CoveredLine);
             if (kind == AppExit.Kind.Closed) { Cfg.Log(a.Name + " closed (" + how + ")"); return; }
             var kept = a.CrashLog == null ? "" : Cfg.KeepCrashLog(a.Name.ToLowerInvariant(), a.CrashLog);
             if (kind == AppExit.Kind.CrashedAfterShutdown) {   // the app's defect: a WARN, not an ERROR
                 Cfg.Warn(a.Name + " crashed after it finished shutting down (" + how + ")" + (kept != "" ? "; its log is kept at " + kept : ""));
+                return;
+            }
+            if (kind == AppExit.Kind.CrashedCovered) {   // the app's defect, accepted by the owner: a WARN
+                Cfg.Warn(a.Name + " crashed playing video it could not show behind another window (" + how + ")"
+                    + (kept != "" ? "; its log is kept at " + kept : "") + "; the game " + (Game.Running().Length > 0 ? "was" : "was not") + " running");
                 return;
             }
             Cfg.Error(a.Name + " crashed (" + how + ")" + (kept != "" ? "; its log is kept at " + kept : "")

@@ -38,6 +38,13 @@ def test_a_crash_mid_programme_restarts(exe, tmp_path, restarts):
     assert run(exe, str(ACCESS_VIOLATION), str(log), str(restarts)) == RESTART
 
 
+def test_a_crash_playing_video_behind_the_game_restarts(exe, tmp_path):
+    # Judged CrashedCovered (a WARN, Kodi's own fault), and still restarted like any crash
+    log = kodi_log(tmp_path, "CVideoPlayerVideo::OutputPicture - timeout waiting for buffer")
+    assert run(exe, str(ACCESS_VIOLATION), str(log), "0") == RESTART
+    assert run(exe, str(ACCESS_VIOLATION), str(log), "3") == LEAVE
+
+
 @pytest.mark.parametrize("restarts", [3, 10])
 def test_a_kodi_crashing_over_and_over_is_left_down(exe, tmp_path, restarts):
     log = kodi_log(tmp_path, "OutputPicture - timeout waiting for buffer")

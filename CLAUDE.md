@@ -119,8 +119,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   waiting for buffer") and sometimes crashes in its video output minutes later. The helper
   can stop covered video after a minute over JSON-RPC (`StopVideoWhenCovered`), but the
   owner turned that off for Kodi: a programme is listened to behind the game, and stopping
-  it cut that off. Each such crash shows up in the health check; do not turn the guard
-  back on without asking.
+  it cut that off; do not turn the guard back on without asking. Such a crash, Kodi's log
+  ending on "OutputPicture - timeout waiting for buffer" (`Cfg.KodiCoveredLine`), is
+  restarted like any crash but logged as a WARN, and the health check records it as a note,
+  not a finding: it is the accepted cost, and a fixer sent at it has nothing to fix.
 - **A Kodi crash mid-programme restarts Kodi** (`KodiLauncher.ShouldRestart`). The launcher
   that started Kodi is its parent, so it restarts it (Steam Input keeps following it) and
   reopens what its tile opened, the last channel for Live TV. It waits 5 s first so the
