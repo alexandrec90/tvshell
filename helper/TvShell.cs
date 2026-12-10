@@ -1334,12 +1334,14 @@ static class Mark {
     }
 }
 
-// A mark sends a fixer at once. Its ERROR used to wait for devkit's local end-to-end run, which
-// starts only once the PC has been idle, and the owner asked for a fix the moment a problem is
-// marked. So the mark starts that run now (`e2e-pass.py run --no-wait`): the health check turns red
-// on the mark's ERROR, and devkit's fix trigger sends a fixer at a red local run within minutes,
-// through its own ledger, budget and dedupe. The helper starts nothing else and decides nothing
-// about the fix. Without DEVKIT_DIR the mark waits for the scheduled run, as before.
+// A mark sends a fixer at once. Its ERROR waits for devkit's health check, which runs on its
+// half-hourly fire, and the owner asked for a fix the moment a problem is marked. So the mark starts
+// that fire now (`e2e-pass.py run --due`): it runs the health check whether the PC is idle or not,
+// the check turns red on the mark's ERROR, and devkit's fix trigger sends a fixer within minutes,
+// through its own ledger, budget and dedupe. Not `run --no-wait tvshell`: that runs only the local
+// test tier, which no longer reads health, so a mark on 2026-12-09 21:35 started a run that passed
+// and sent no one. The helper starts nothing else and decides nothing about the fix. Without
+// DEVKIT_DIR the mark waits for the scheduled run, as before.
 static class MarkFix {
     public const string Project = "tvshell";
 
@@ -1349,7 +1351,7 @@ static class MarkFix {
         var script = Path.Combine(devkitDir.Trim(), "scripts", "e2e-pass.py");
         // `python`, started without a window: this PC has no pythonw on its PATH (2026-11-29 11:31,
         // "The system cannot find the file specified", and the mark sent no one).
-        return new[] { "python", "\"" + script + "\" run --no-wait " + Project };
+        return new[] { "python", "\"" + script + "\" run --due" };
     }
 
     // Starts the run without waiting or showing a window; logs what it did. True when it started.
@@ -1358,9 +1360,9 @@ static class MarkFix {
         if (cmd == null) { Cfg.Warn("mark: DEVKIT_DIR is not set, so no fixer is sent now; the scheduled run will see it"); return false; }
         try {
             var p = Process.Start(new ProcessStartInfo(cmd[0], cmd[1]) { UseShellExecute = false, CreateNoWindow = true });
-            Cfg.Log("mark: started devkit's local run for " + Project + " (pid " + p.Id + "), which sends a fixer at the mark");
+            Cfg.Log("mark: started devkit's health check for " + Project + " (pid " + p.Id + "), which sends a fixer at the mark");
             return true;
-        } catch (Exception ex) { Cfg.Warn("mark: cannot start devkit's local run (" + cmd[0] + " " + cmd[1] + "): " + ex.Message); return false; }
+        } catch (Exception ex) { Cfg.Warn("mark: cannot start devkit's health check (" + cmd[0] + " " + cmd[1] + "): " + ex.Message); return false; }
     }
 
     // `TvShell.exe mark-fix-start`: Start against this process's DEVKIT_DIR; exits 0 when the run
