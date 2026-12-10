@@ -26,6 +26,14 @@ COVERS = (
     "mode:steam-overlay-shown",
     "mode:steam-overlay-target",
     "mode:steam-menu-follow",
+    "SteamMenu.MenuOpen",
+    "SteamMenu.SteamLog",
+    "SteamMenu.OverlaysOf",
+    "SteamMenu.OpenFor",
+    "SteamMenu.OpenCli",
+    "SteamMenu.OpenForCli",
+    "mode:steam-menu-open",
+    "mode:steam-menu-open-for",
 )
 
 USAGE = 254
@@ -122,6 +130,93 @@ def test_follow_finds_the_overlays_app_and_its_window(exe, tmp_path):
         overlay.kill()
 
 
+def test_follow_an_off_tv_app_with_no_window_says_so(exe, tmp_path):
+    # The game on the desk (2026-12-09 22:23:31): its window anywhere will do. This stand-in has
+    # none, so Follow says so instead of focusing something else.
+    overlay_app = 999999  # no such process, so no window anywhere
+    overlay = subprocess.Popen(  # noqa: S603 - this interpreter
+        [sys.executable, "-c", "import time; time.sleep(60)", "-pid", str(overlay_app)]
+    )
+    try:
+        log = tmp_path / "webhelper.txt"
+        log.write_text(
+            f"[x] gamepadoverlay_uid{overlay.pid}-'SP Overlay': WasHidden 0: (0, 0) 1x1\n",
+            encoding="utf-8",
+        )
+        code, said = run(exe, "steam-menu-follow", str(log), "0", *TV, str(overlay_app))
+        assert code == 0
+        assert said.endswith("which has no window at all"), said
+    finally:
+        overlay.kill()
+
+
+# Steam's own lines, 2026-12-09: the menu shown in the game's overlay (uid27240) at 22:25:02,
+# Kodi's (uid18200) hidden after it, and the game's hidden only at 22:26:35. In between, the
+# game was moved to the desk with its menu open and every press went to Kodi.
+GAME_MENU = (
+    "[2026-12-09 22:25:00] gamepadoverlay_uid27240-'SP Overlay': WasHidden 1: (0, 0) 1280x768\n"
+    "[2026-12-09 22:25:02] gamepadoverlay_uid27240-'SP Overlay': WasHidden 0: (0, 0) 1280x768\n"
+    "[2026-12-09 22:25:05] gamepadoverlay_uid18200-'SP Overlay': WasHidden 1: (0, 0) 1280x768\n"
+)
+GAME_MENU_CLOSED = (
+    "[2026-12-09 22:26:35] gamepadoverlay_uid27240-'SP Overlay': WasHidden 1: (0, 0) 1920x1200\n"
+)
+
+OPEN, CLOSED = 1, 0
+
+
+@pytest.mark.parametrize(
+    ("text", "overlay", "want", "why"),
+    [
+        (GAME_MENU, "27240", OPEN, "the game's menu, open when the game went to the desk"),
+        (GAME_MENU, "18200", CLOSED, "Kodi's overlay hid its menu"),
+        (GAME_MENU + GAME_MENU_CLOSED, "27240", CLOSED, "the game's menu closed again"),
+        (NOISE, "27240", CLOSED, "no line of that overlay"),
+        ("", "27240", CLOSED, "an empty log"),
+    ],
+)
+def test_menu_open(exe, tmp_path, text, overlay, want, why):
+    log = tmp_path / "webhelper.txt"
+    log.write_text(text, encoding="utf-8")
+    assert run(exe, "steam-menu-open", str(log), overlay)[0] == want, why
+
+
+@pytest.mark.parametrize("args", [(), ("a",), ("a", "x")])
+def test_menu_open_usage(exe, tmp_path, args):
+    assert run(exe, "steam-menu-open", *args)[0] == USAGE
+
+
+def test_menu_open_unreadable_file(exe, tmp_path):
+    assert run(exe, "steam-menu-open", str(tmp_path / "missing.txt"), "1")[0] == USAGE
+
+
+@pytest.mark.parametrize(("closed", "want"), [(False, OPEN), (True, CLOSED)])
+def test_open_for_finds_the_apps_overlay_in_the_log(exe, tmp_path, closed, want):
+    # A stand-in overlay whose command line names this test's process as its app.
+    overlay = subprocess.Popen(  # noqa: S603 - this interpreter
+        [sys.executable, "-c", "import time; time.sleep(60)", "-pid", str(os.getpid())]
+    )
+    try:
+        log = tmp_path / "webhelper.txt"
+        line = "[x] gamepadoverlay_uid{}-'SP Overlay': WasHidden {}: (0, 0) 1x1\n"
+        text = NOISE + line.format(overlay.pid, 0) + (line.format(overlay.pid, 1) if closed else "")
+        log.write_text(text, encoding="utf-8")
+        assert run(exe, "steam-menu-open-for", str(log), str(os.getpid()))[0] == want
+    finally:
+        overlay.kill()
+
+
+def test_open_for_an_app_with_no_overlay_is_closed(exe, tmp_path):
+    log = tmp_path / "webhelper.txt"
+    log.write_text(GAME_MENU, encoding="utf-8")
+    assert run(exe, "steam-menu-open-for", str(log), "999999")[0] == CLOSED
+
+
+@pytest.mark.parametrize("args", [(), ("a",), ("a", "x")])
+def test_open_for_usage(exe, args):
+    assert run(exe, "steam-menu-open-for", *args)[0] == USAGE
+
+
 def test_follow_steams_own_log_never_fails(exe):
     code, said = run(exe, "steam-menu-follow", "-", "-1", *TV)
     assert code == 0
@@ -140,7 +235,14 @@ def test_overlay_shown_unreadable_file(exe, tmp_path):
 
 @pytest.mark.parametrize(
     "args",
-    [(), ("-", "0", "1", "2", "3"), ("-", "x", "1", "2", "3", "4"), ("-", "0", "1", "2", "3", "y")],
+    [
+        (),
+        ("-", "0", "1", "2", "3"),
+        ("-", "x", "1", "2", "3", "4"),
+        ("-", "0", "1", "2", "3", "y"),
+        ("-", "0", "1", "2", "3", "4", "z"),
+        ("-", "0", "1", "2", "3", "4", "5", "6"),
+    ],
 )
 def test_steam_menu_follow_usage(exe, args):
     assert run(exe, "steam-menu-follow", *args)[0] == USAGE

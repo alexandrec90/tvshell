@@ -95,6 +95,12 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   `logs/webhelper.txt` for `gamepadoverlay_uid<overlay pid>-'SP Overlay': WasHidden 0`, takes
   the app that overlay serves from its `-pid` argument, and focuses that app's window on the TV
   (`SteamMenu.Follow`).
+- **Steam's menu open in the game reaches the game wherever it is.** Ctrl+Alt+T (or the tray)
+  moves the game between the TV and the desk, and the owner uses it. Moved to the desk with
+  Steam's menu open in it, the menu stayed on the TV while every press went to Kodi: nothing on
+  the couch could close it. So while Steam's log leaves the game's overlay shown
+  (`SteamMenu.OpenFor`), a controller press focuses the game, on the desk too, and Home that opens
+  the menu in a game on the desk focuses it there. Every "game screen ->" line says what moved it.
 - **The game's Steam keyboard works only while the game's tile is the newest one running.**
   With Live TV's tile started after the game, every keyboard press after the first opened the
   keyboard and closed it at once; restarting the game with Kodi open fixed it. Steam decides
@@ -203,7 +209,12 @@ for four seconds (`Cue`): on the TV, or on the desk for the tray. Start a fix th
 also starts devkit's half-hourly fire at once (`MarkFix`, `e2e-pass.py run --due` through
 `$DEVKIT_DIR`; not `run --no-wait tvshell`, which runs only the test tier and never reads
 health), so the health check goes red on its ERROR and devkit's fix trigger
-sends a fixer within minutes, instead of after the PC next sits idle.
+sends a fixer within minutes, instead of after the PC next sits idle. **A mark stays red
+until a fixer resolves it**: the health check reports every mark of the last 24 hours with
+no `marks/<time>/resolved.txt` as one `health::mark::helper/marks` finding, whatever was
+deployed since (a deploy once cut a pending mark out of the window and no fixer went). A
+fixer sent at it writes `resolved.txt` in each mark's folder it dealt with, saying what it
+found and what it changed.
 
 `tvshell/health.py` reads all of that, plus the Windows Application log's crash events,
 and devkit runs it every half hour on this PC as `scripts/health.py` (the runtime health

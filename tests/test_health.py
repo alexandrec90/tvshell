@@ -522,3 +522,58 @@ def test_ran_here(tmp_path):
     assert health.ran_here(exe, logs)
     exe.write_bytes(b"x")
     assert health.ran_here(exe, tmp_path / "nowhere")
+
+
+# --- marks --------------------------------------------------------------------------------
+
+
+def make_mark(log_dir, taken: dt.datetime, why: str = "Minus and Plus held", resolved=False):
+    folder = log_dir / "marks" / taken.strftime(health.MARK_STAMP)
+    folder.mkdir(parents=True)
+    (folder / "why.txt").write_text(f"{taken} {why}\n")
+    if resolved:
+        (folder / health.RESOLVED).write_text("fixed in #87")
+    return folder
+
+
+def test_mark_finding_lists_open_marks_newest_first(tmp_path):
+    older = make_mark(tmp_path, at(-3600))
+    newer = make_mark(tmp_path, at(-60), "Mark a problem on the TV now (tray)")
+    make_mark(tmp_path, at(-120), resolved=True)
+    make_mark(tmp_path, at(-90000))  # older than the window
+    (tmp_path / "marks" / "not-a-mark").mkdir()
+    found = health.mark_finding(tmp_path / "marks", T)
+    assert found is not None
+    assert found.id == "health::mark::helper/marks"
+    assert found.when == at(-60).strftime(health.STAMP)
+    assert str(newer) in found.summary and "2 problem(s)" in found.summary
+    assert found.evidence[0].startswith(str(newer)) and "(tray)" in found.evidence[0]
+    assert found.evidence[1].startswith(str(older))
+
+
+def test_mark_finding_none_when_every_mark_is_resolved_or_there_are_none(tmp_path):
+    assert health.mark_finding(tmp_path / "marks", T) is None
+    make_mark(tmp_path, at(-60), resolved=True)
+    assert health.mark_finding(tmp_path / "marks", T) is None
+
+
+def test_a_mark_survives_a_deploy_and_is_one_finding_not_an_error_too(tmp_path):
+    # Regression (2026-12-09): a mark at 21:35 went red, an unrelated merge held its fixer for a
+    # re-test, and the deploy at 22:01 cut the window past the mark: no fixer ever went.
+    log = (
+        "2026-11-21 11:30:00.000 ERROR helper[1] problem marked on the TV (Minus and Plus held"
+        " on the controller): the screenshots and the last of the trace and logs are in x\n"
+    )
+    log_dir, kodi_dir = tmp_path / "TvShell", tmp_path / "Kodi"
+    log_dir.mkdir()
+    kodi_dir.mkdir()
+    (log_dir / "tvshell.log").write_text(log)
+    make_mark(log_dir, dt.datetime(2026, 11, 21, 11, 30))
+    report = health.check(
+        now=T,
+        places=health.Places(log_dir, kodi_dir, tmp_path / "none.exe"),
+        events=lambda since: [],
+        helpers=lambda: [1],
+        cut=dt.datetime(2026, 11, 21, 11, 33),  # deployed after the mark
+    )
+    assert [f.kind for f in report.findings] == ["mark"]

@@ -158,6 +158,11 @@ NO_TARGET, TO_GAME, TO_APP, TO_BIG_PICTURE = 0, 1, 2, 3  # PadFocus.Target
 @pytest.mark.parametrize(
     ("game", "game_on_tv", "app", "app_used_last", "launcher_now", "expected", "why"),
     [
+        # Regression (2026-12-09 22:25): Ctrl+Alt+T moved the game to the desk with Steam's menu
+        # open in it; every press went to Kodi and nothing could close the menu.
+        ("1", "0", "1", "1", "0", TO_GAME, "menu:Steam's menu open in the game on the desk"),
+        ("1", "1", "1", "1", "0", TO_GAME, "menu:Steam's menu open in the game on the TV"),
+        ("0", "0", "1", "1", "0", TO_APP, "menu:no game, so its menu cannot be open"),
         # Regression: watching Kodi with the game on the TV behind it, focus wandered to the
         # desk (the game's store launcher, the taskbar) and the next press handed it to the game,
         # which covered Kodi; its covered-video guard then stopped the channel.
@@ -187,12 +192,21 @@ NO_TARGET, TO_GAME, TO_APP, TO_BIG_PICTURE = 0, 1, 2, 3  # PadFocus.Target
 def test_a_press_from_the_desk_returns_to_what_was_used_on_the_tv(
     exe, game, game_on_tv, app, app_used_last, launcher_now, expected, why
 ):
-    args = (game, game_on_tv, app, app_used_last, launcher_now)
+    # A case whose reason starts "menu:" has Steam's menu open in the game; the rest do not.
+    menu = "1" if why.startswith("menu:") else "0"
+    args = (game, game_on_tv, app, app_used_last, launcher_now, menu)
     assert run(exe, "pad-target", *args) == expected, why
 
 
 @pytest.mark.parametrize(
-    "args", [(), ("1", "1", "1"), ("1", "1", "1", "1"), ("1", "1", "1", "1", "x")]
+    "args",
+    [
+        (),
+        ("1", "1", "1"),
+        ("1", "1", "1", "1", "1"),
+        ("1", "1", "1", "1", "1", "x"),
+        ("1", "1", "1", "1", "1", "1", "1"),
+    ],
 )
 def test_pad_target_usage(exe, args):
     assert run(exe, "pad-target", *args) == USAGE
