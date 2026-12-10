@@ -60,6 +60,13 @@ any other number of displays, it leaves them alone. It uses `SetDisplayConfig`, 
 `ChangeDisplaySettingsEx` refuses any change naming the TV while Windows has it in a
 mode that is not in its mode list (852x480, the default it picked for the plasma).
 
+**The desk is every display but the TV** (`DeskArea`): since 2026-12-10 there are two Dell
+desk monitors beside the plasma. The mouse is confined to the rectangle around them all,
+a window on either counts as on the desk, and both go to standby together. With no TV
+found, only the primary display is the desk. Things placed on the desk (the game moved
+there, a window sent off the TV) still go to the primary display. With three displays
+`DeskPrimary` does nothing, so a boot that makes the TV primary is not undone.
+
 ## What the helper does, and why each part exists
 
 `helper/TvShell.cs` is one exe in several modes — no argument is the tray helper, an
@@ -171,7 +178,7 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   "display required", so Windows' monitor timeout never fires. Who holds it cannot be read
   without admin (the execution state shows only the caller's own requests), so a hold is
   inferred: the timeout has passed by 30 s with no keyboard, mouse or controller input and
-  Windows still reports the displays on. The desk monitor then goes to DDC/CI standby and
+  Windows still reports the displays on. Every desk monitor then goes to DDC/CI standby and
   wakes at the next input; the display layout is never touched. **Open question:** once,
   the Dell U2412M left in standby for three hours reported itself on after the wake but
   showed no picture until its power button was pressed. Short reproductions all recovered,
