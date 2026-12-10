@@ -247,6 +247,99 @@ static class TvDisplay {
     }
 }
 
+// The desk is every display but the TV. With one desk monitor that was the primary display, and
+// the helper took it for the desk; a second desk monitor then lay outside the mouse's confinement,
+// and a window focused there counted as neither desk nor TV. With no TV found the desk is the
+// primary display alone: a display nobody identified may be the TV.
+static class DeskArea {
+    // Pure: the indices of the desk displays, given which is primary and the TV's index (-1: none).
+    public static int[] Of(bool[] primary, int tv) {
+        var all = Enumerable.Range(0, primary.Length);
+        return (tv < 0 ? all.Where(i => primary[i]) : all.Where(i => i != tv)).ToArray();
+    }
+
+    // Pure: the rectangle the mouse is confined to. ClipCursor takes one rectangle, so it is the
+    // smallest one around every desk display, unless that would take in part of the TV (a TV
+    // between two desk monitors), when it is the primary display alone. Empty when there is none.
+    public static Rectangle Clip(Rectangle[] bounds, bool[] primary, int tv) {
+        var desk = Of(primary, tv);
+        if (desk.Length == 0) return Rectangle.Empty;
+        var box = desk.Select(i => bounds[i]).Aggregate(Rectangle.Union);
+        if (tv < 0 || !box.IntersectsWith(bounds[tv])) return box;
+        int p = Array.IndexOf(primary, true);
+        return p >= 0 && p != tv ? bounds[p] : Rectangle.Empty;
+    }
+
+    // Pure: whether a point is on a desk display.
+    public static bool Contains(Rectangle[] bounds, bool[] primary, int tv, Point p) {
+        return Of(primary, tv).Any(i => bounds[i].Contains(p));
+    }
+
+    // This PC's displays, with the TV's index among them (-1: none). The mouse timer asks ten times
+    // a second, so which output is the TV (a device query per display) is looked up once a second.
+    static string tvName;
+    static DateTime tvLooked = DateTime.MinValue;
+    static Screen[] Live(out int tv) {
+        var all = Screen.AllScreens;
+        if ((DateTime.Now - tvLooked).TotalSeconds >= 1) {
+            var found = TvDisplay.Find();
+            tvName = found == null ? null : found.DeviceName;
+            tvLooked = DateTime.Now;
+        }
+        var name = tvName;
+        tv = name == null ? -1 : Array.FindIndex(all, s => s.DeviceName == name);
+        return all;
+    }
+    public static Screen[] Screens() {
+        int tv; var all = Live(out tv);
+        return Of(all.Select(s => s.Primary).ToArray(), tv).Select(i => all[i]).ToArray();
+    }
+    public static Rectangle Bounds() {
+        int tv; var all = Live(out tv);
+        return Clip(all.Select(s => s.Bounds).ToArray(), all.Select(s => s.Primary).ToArray(), tv);
+    }
+    public static bool Holds(Point p) {
+        int tv; var all = Live(out tv);
+        return Contains(all.Select(s => s.Bounds).ToArray(), all.Select(s => s.Primary).ToArray(), tv, p);
+    }
+
+    // `TvShell.exe desk-area clip <tv index|-> <x,y,w,h>[*] ...` (a trailing * marks the primary):
+    // prints Clip as x,y,w,h and exits 0.
+    // `TvShell.exe desk-area on <x,y> <tv index|-> <x,y,w,h>[*] ...`: exits 1 when the point is on
+    // the desk, 0 when not. Both exit 254 on bad arguments.
+    // `TvShell.exe desk-area read`: this PC's displays, read only. Prints "clip x,y,w,h desk n" (n
+    // desk displays) and exits 0 when the clip's centre is on the desk, 1 when not.
+    public static int Cli(string[] args) {
+        if (args.Length == 2 && args[1] == "read") {
+            var b = Bounds();
+            Console.WriteLine("clip " + b.X + "," + b.Y + "," + b.Width + "," + b.Height + " desk " + Screens().Length);
+            return Holds(new Point(b.X + b.Width / 2, b.Y + b.Height / 2)) ? 0 : 1;
+        }
+        try {
+            bool on = args.Length >= 2 && args[1] == "on";
+            if (args.Length < 4 || !(on || args[1] == "clip") || (on && args.Length < 5)) return 254;
+            int at = on ? 3 : 2;
+            int tv = args[at] == "-" ? -1 : int.Parse(args[at]);
+            var rest = args.Skip(at + 1).ToArray();
+            var bounds = rest.Select(a => {
+                var n = a.TrimEnd('*').Split(',').Select(int.Parse).ToArray();
+                if (n.Length != 4) throw new FormatException(a);
+                return new Rectangle(n[0], n[1], n[2], n[3]);
+            }).ToArray();
+            var primary = rest.Select(a => a.EndsWith("*")).ToArray();
+            if (tv >= bounds.Length || tv < -1) return 254;
+            if (on) {
+                var xy = args[2].Split(',').Select(int.Parse).ToArray();
+                if (xy.Length != 2) return 254;
+                return Contains(bounds, primary, tv, new Point(xy[0], xy[1])) ? 1 : 0;
+            }
+            var c = Clip(bounds, primary, tv);
+            Console.WriteLine(c.X + "," + c.Y + "," + c.Width + "," + c.Height);
+            return 0;
+        } catch (FormatException) { return 254; } catch (OverflowException) { return 254; }
+    }
+}
+
 // The desk display is the primary one: the taskbar, the sign-in screen and every new window open
 // on the primary display, and the TV cannot be seen from the desk. Windows keeps one layout per
 // set of monitors, and the TV is a different monitor to it depending on whether it was on at
@@ -919,8 +1012,8 @@ static class PadFocus {
 // keeps every display lit. Who holds it cannot be read without admin rights (CallNtPowerInformation's
 // execution state shows only the caller's own requests), so the hold is inferred from its effect:
 // the power plan's monitor timeout has passed, by Grace, with no keyboard, mouse or controller
-// input, and Windows still reports the displays on (GUID_CONSOLE_DISPLAY_STATE, DisplayOn). The
-// desk monitor is then switched to standby over DDC/CI (VCP 0xD6, dxva2.dll) and back on at the
+// input, and Windows still reports the displays on (GUID_CONSOLE_DISPLAY_STATE, DisplayOn). Every
+// desk monitor (DeskArea) is then switched to standby over DDC/CI (VCP 0xD6, dxva2.dll) and back on at the
 // next input. Windows' display layout is never touched: removing the desk from it would move
 // windows and reset the TV's fullscreen apps. DDC standby does not change what Windows reports,
 // so DisplayOn stays on while the desk is blanked.
@@ -979,6 +1072,7 @@ static class DeskBlank {
     // `TvShell.exe desk-blank display-state <n>`: exits 1 when Windows' display state n means on.
     // `TvShell.exe desk-blank step <act> <blanked> <reply>...`: Step against scripted DDC replies,
     //     one per call, the last repeating; exits 1 when the desk is left in standby, 0 when not.
+    // `TvShell.exe desk-blank combine <set|read> <reply>...`: exits with Combine's answer, 255 for -1.
     // `TvShell.exe desk-blank read`: the live inputs, read-only; prints them, exits 0 when the desk
     //     monitor answered DDC/CI, 255 when it did not.
     // All exit 254 on bad arguments.
@@ -1001,6 +1095,12 @@ static class DeskBlank {
             try { replies = args.Skip(4).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
             int next = 0;
             return Step((Act)act, args[3] == "1", v => replies[Math.Min(next++, replies.Length - 1)]) ? 1 : 0;
+        }
+        if (args.Length >= 3 && args[1] == "combine" && (args[2] == "set" || args[2] == "read")) {
+            int[] replies;
+            try { replies = args.Skip(3).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
+            int r = Combine(args[2] == "set", replies);
+            return r < 0 ? 255 : r;
         }
         if (args.Length == 2 && args[1] == "read") {
             int state = Power(-1);
@@ -1027,9 +1127,29 @@ static class DeskBlank {
     }
     [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint Size, Time; }
 
-    // VCP 0xD6 on the desk (primary) monitor: value -1 reads it, any other sets it (1 done). -1 on failure.
+    // VCP 0xD6 on every desk monitor (DeskArea: every display but the TV): value -1 reads it, any
+    // other sets it. The replies are folded into one by Combine.
     public static int Power(int value) {
-        var mon = MonitorFromPoint(new N.POINT(), 1 /*MONITOR_DEFAULTTOPRIMARY*/);
+        var replies = DeskArea.Screens().Select(s => {
+            var c = new N.POINT { X = s.Bounds.X + s.Bounds.Width / 2, Y = s.Bounds.Y + s.Bounds.Height / 2 };
+            return OnePower(MonitorFromPoint(c, 0 /*MONITOR_DEFAULTTONULL*/), value);
+        }).ToArray();
+        return Combine(value >= 0, replies);
+    }
+
+    // Pure: one answer from each desk monitor's. A set (1 done, -1 refused) is done when any monitor
+    // took it, since a monitor without DDC/CI simply stays on. A read is -1 when none answered, the
+    // first answer that is not on when there is one (so a wake is retried until every monitor is
+    // on), else on.
+    public static int Combine(bool set, int[] replies) {
+        if (set) return replies.Any(r => r == 1) ? 1 : -1;
+        var answered = replies.Where(r => r >= 0).ToArray();
+        if (answered.Length == 0) return -1;
+        return answered.Any(r => r != PowerOn) ? answered.First(r => r != PowerOn) : PowerOn;
+    }
+
+    // VCP 0xD6 on one monitor: value -1 reads it, any other sets it (1 done). -1 on failure.
+    static int OnePower(IntPtr mon, int value) {
         uint n;
         if (mon == IntPtr.Zero || !GetNumberOfPhysicalMonitorsFromHMONITOR(mon, out n) || n == 0) return -1;
         var arr = new PHYSICAL_MONITOR[n];
@@ -1871,6 +1991,7 @@ static class Program {
         } catch (Exception ex) { Cfg.Error("cannot read steam-gameid.txt: " + ex.Message); }
         Game.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "game.cfg"));
         if (mode == "pick-tv") return TvDisplay.Cli(args);
+        if (mode == "desk-area") return DeskArea.Cli(args);
         if (mode == "plan-primary") return DeskPrimary.PlanCli(args);
         if (mode == "blank-steam") return BlankSteam.Cli(args);
         if (mode == "pad-keys") return PadKeys.Cli(args);
@@ -2834,7 +2955,7 @@ class Helper : Form {
         try { using (var p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch { }
         var r = N.Rect(h); var c = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
         bool onTv = !tvBounds.IsEmpty && tvBounds.Contains(c);
-        string where = onTv ? "tv" : Desk().Bounds.Contains(c) ? "desk" : "off-screen";
+        string where = onTv ? "tv" : DeskArea.Holds(c) ? "desk" : "off-screen";
         string title = "";
         if (onTv) { var sb = new StringBuilder(256); N.GetWindowText(h, sb, 256); title = " \"" + sb + "\""; }
         return name + "[" + pid + "]" + title + " on " + where;
@@ -2891,15 +3012,16 @@ class Helper : Form {
         } catch (Exception ex) { Cfg.Error("add-on patch " + name + " failed: " + ex.Message); }
     }
 
-    // Confine the cursor to the desk display. A focused game clips the cursor to its own window,
-    // so re-apply whenever the clip rectangle is not the desk display.
+    // Confine the cursor to the desk displays (DeskArea.Clip). A focused game clips the cursor to
+    // its own window, so re-apply whenever the clip rectangle is not the desk's.
     IntPtr gameHwnd = IntPtr.Zero;   // refreshed every second by Tick
     void KeepMouseOnDesk() {
         if (!lockMouse) return;
         // A game's controller mode can drive the real mouse (an on-screen cursor) inside its own
         // window, so while the game is on the TV and focused, let it manage the mouse.
         if (gameHwnd != IntPtr.Zero && gameScreen == "tv" && N.GetForegroundWindow() == gameHwnd) return;
-        var d = Desk().Bounds;
+        var d = DeskArea.Bounds();
+        if (d.IsEmpty) d = Desk().Bounds;
         N.RECT cur; N.GetClipCursor(out cur);
         if (cur.L == d.Left && cur.T == d.Top && cur.R == d.Right && cur.B == d.Bottom) return;
         var r = new N.RECT { L = d.Left, T = d.Top, R = d.Right, B = d.Bottom };
@@ -3183,6 +3305,8 @@ class Helper : Form {
     }
 
     static Screen Tv() { return TvDisplay.Find(); }
+    // Where desk things are placed (the game moved to the desk, a stray window, the tray's cue):
+    // the primary display. What counts as the desk is wider: DeskArea.
     static Screen Desk() { return Screen.PrimaryScreen; }
 
     // `why`: what asked, in the log, since three things move the game and "game screen -> desk"
@@ -3268,9 +3392,10 @@ class Helper : Form {
         }
     }
 
+    // On any desk display, not only the primary one (DeskArea).
     static bool FocusIsOnDesk() {
         var r = N.Rect(N.GetForegroundWindow());
-        return Desk().Bounds.Contains(new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
+        return DeskArea.Holds(new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
     }
 
     // Apps that live on the TV (Kodi, BackWhenTV's app, the web apps): keep them there, focus them when

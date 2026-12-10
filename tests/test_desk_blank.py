@@ -33,6 +33,8 @@ COVERS = (
     "DeskBlank.Step",
     "DeskBlank.Cli",
     "DeskBlank.Power",
+    "DeskBlank.OnePower",
+    "DeskBlank.Combine",
     "DeskBlank.TimeoutSeconds",
     "DeskBlank.IdleSeconds",
     "mode:desk-blank",
@@ -147,6 +149,32 @@ def test_step(exe, act, blanked, replies, left_blanked):
 )
 def test_step_bad_arguments(exe, args):
     assert run(exe, *args).returncode == BAD
+
+
+# Every desk monitor is switched, not only the primary one (a second desk monitor stayed lit).
+# A set: 1 done, -1 refused. A read: the monitor's power mode, -1 no answer. 255 is -1.
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        (("set", "1", "1"), 1),
+        (("set", "-1", "1"), 1),  # one monitor without DDC/CI: the other still sleeps
+        (("set", "-1", "-1"), 255),
+        (("set",), 255),  # no desk monitor at all
+        (("read", "1", "1"), 1),
+        (("read", "1", "4"), 4),  # one still in standby: the wake is not done
+        (("read", "4", "1"), 4),
+        (("read", "-1", "1"), 1),  # a monitor that does not answer is not waited for
+        (("read", "-1", "-1"), 255),
+        (("read",), 255),
+    ],
+)
+def test_combine(exe, args, expected):
+    assert run(exe, "combine", *args).returncode == expected
+
+
+def test_combine_bad_arguments(exe):
+    assert run(exe, "combine", "read", "x").returncode == BAD
+    assert run(exe, "combine", "nope", "1").returncode == BAD
 
 
 def test_read_reports_the_live_inputs(exe):
