@@ -385,7 +385,7 @@ def mark_finding(marks_dir: Path, now: _dt.datetime) -> Finding | None:
     open_marks.sort(reverse=True)
     newest = open_marks[0]
     evidence = []
-    for taken, folder in open_marks:
+    for _, folder in open_marks:
         try:
             why = (folder / "why.txt").read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
