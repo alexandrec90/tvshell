@@ -9,6 +9,7 @@ TV, so a controller press left it alone. The cases run through the exe's ``desk-
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -109,11 +110,27 @@ def test_bad_arguments(exe, args):
     assert run(exe, *args).returncode == BAD
 
 
+READ = re.compile(r"clip (-?\d+),(-?\d+),(\d+),(\d+) desk (\d+) tv (\S+)")
+
+
 def test_read_reports_the_live_desk(exe):
     # Read-only: this PC's displays (a CI runner has one, the primary, and no tv.cfg).
     done = run(exe, "read")
     assert done.returncode == 0, done.stdout + done.stderr
-    found = re.fullmatch(r"clip (-?\d+),(-?\d+),(\d+),(\d+) desk (\d+)", done.stdout.strip())
+    found = READ.fullmatch(done.stdout.strip())
     assert found, done.stdout
     assert int(found.group(3)) > 0 and int(found.group(4)) > 0
     assert int(found.group(5)) >= 1
+    assert found.group(6) == "-"  # the exe fixture has no tv.cfg beside it
+
+
+def test_read_loads_the_tv_cfg_beside_the_exe(exe, tmp_path):
+    # Regression: the command modes return before Main loads tv.cfg, so `read` never knew the
+    # TV and reported only the primary display as the desk on a PC with two desk monitors.
+    here = tmp_path / exe.name
+    shutil.copy2(exe, here)
+    (tmp_path / "tv.cfg").write_text("monitor=TVX1234,OTH9999\n", encoding="utf-8")
+    done = run(here, "read")
+    found = READ.fullmatch(done.stdout.strip())
+    assert found, done.stdout + done.stderr
+    assert found.group(6) == "TVX1234,OTH9999"

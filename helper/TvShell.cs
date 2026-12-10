@@ -307,12 +307,16 @@ static class DeskArea {
     // prints Clip as x,y,w,h and exits 0.
     // `TvShell.exe desk-area on <x,y> <tv index|-> <x,y,w,h>[*] ...`: exits 1 when the point is on
     // the desk, 0 when not. Both exit 254 on bad arguments.
-    // `TvShell.exe desk-area read`: this PC's displays, read only. Prints "clip x,y,w,h desk n" (n
-    // desk displays) and exits 0 when the clip's centre is on the desk, 1 when not.
+    // `TvShell.exe desk-area read`: this PC's displays, read only, with the tv.cfg beside the exe.
+    // Prints "clip x,y,w,h desk n tv codes" (n desk displays, codes "-" for none) and exits 0 when
+    // the clip's centre is on the desk, 1 when not.
     public static int Cli(string[] args) {
         if (args.Length == 2 && args[1] == "read") {
+            // Main loads tv.cfg only after the command modes; without it the TV is not found here.
+            TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
             var b = Bounds();
-            Console.WriteLine("clip " + b.X + "," + b.Y + "," + b.Width + "," + b.Height + " desk " + Screens().Length);
+            Console.WriteLine("clip " + b.X + "," + b.Y + "," + b.Width + "," + b.Height + " desk " + Screens().Length
+                + " tv " + (TvDisplay.Wanted.Length > 0 ? string.Join(",", TvDisplay.Wanted) : "-"));
             return Holds(new Point(b.X + b.Width / 2, b.Y + b.Height / 2)) ? 0 : 1;
         }
         try {
@@ -1103,6 +1107,7 @@ static class DeskBlank {
             return r < 0 ? 255 : r;
         }
         if (args.Length == 2 && args[1] == "read") {
+            TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));   // which displays are the desk
             int state = Power(-1);
             Console.WriteLine("power=" + state + " timeout=" + TimeoutSeconds() + " idle=" + Math.Round(IdleSeconds()));
             return state < 0 ? 255 : 0;
