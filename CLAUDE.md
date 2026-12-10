@@ -200,8 +200,9 @@ problem on the TV now" in the tray, copies a screenshot, the last screenshots an
 of the trace, this log and Kodi's to `marks/<time>/`, which nothing prunes, and logs an
 ERROR naming that folder. A taken mark plays Windows' `tada.wav` and shows a green banner
 for four seconds (`Cue`): on the TV, or on the desk for the tray. Start a fix there. A mark
-also starts devkit's local run at once (`MarkFix`, `e2e-pass.py run --no-wait tvshell`
-through `$DEVKIT_DIR`), so the health check goes red on its ERROR and devkit's fix trigger
+also starts devkit's half-hourly fire at once (`MarkFix`, `e2e-pass.py run --due` through
+`$DEVKIT_DIR`; not `run --no-wait tvshell`, which runs only the test tier and never reads
+health), so the health check goes red on its ERROR and devkit's fix trigger
 sends a fixer within minutes, instead of after the PC next sits idle.
 
 `tvshell/health.py` reads all of that, plus the Windows Application log's crash events,

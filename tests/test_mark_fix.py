@@ -1,6 +1,6 @@
-"""A mark starts devkit's local run at once, so a fixer is sent without waiting (``MarkFix``).
+"""A mark starts devkit's health check at once, so a fixer is sent without waiting (``MarkFix``).
 
-The mark's ERROR used to wait for the run devkit starts once the PC is idle. The command is
+The mark's ERROR used to wait for devkit's next half-hourly fire. The command is
 checked through ``mark-fix <devkit dir>``, and the start through ``mark-fix-start`` against a
 stand-in devkit whose ``scripts/e2e-pass.py`` writes down the arguments it was given.
 """
@@ -31,13 +31,16 @@ def run(exe, *args: str, env: dict[str, str] | None = None) -> subprocess.Comple
     )
 
 
-def test_the_command_runs_devkits_local_pass_for_this_project_now(exe):
+def test_the_command_runs_devkits_health_check_now(exe):
     done = run(exe, "mark-fix", r"C:\dev\devkit")
     assert done.returncode == 0
     program, arguments = done.stdout.splitlines()
     # Regression (2026-11-29 11:31): pythonw is not on this PC's PATH, so the mark sent no one.
     assert program == "python"
-    assert arguments == '"C:\\dev\\devkit\\scripts\\e2e-pass.py" run --no-wait tvshell'
+    # Regression (2026-12-09 21:35): `run --no-wait tvshell` runs only the local test tier,
+    # which does not read health, so the mark's ERROR was never seen and no fixer went.
+    # `--due` is the fire that runs the health check, idle PC or not.
+    assert arguments == '"C:\\dev\\devkit\\scripts\\e2e-pass.py" run --due'
 
 
 @pytest.mark.parametrize("devkit", ["", "   "])
@@ -67,7 +70,7 @@ def test_start_runs_the_pass(exe, tmp_path):
         if called.exists():
             break
         time.sleep(0.2)
-    assert called.read_text() == "run --no-wait tvshell"
+    assert called.read_text() == "run --due"
 
 
 def test_start_without_devkit_sends_nothing(exe):
