@@ -131,7 +131,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   not a finding: it is the accepted cost, and a fixer sent at it has nothing to fix.
 - **A Kodi crash mid-programme restarts Kodi** (`KodiLauncher.ShouldRestart`). The launcher
   that started Kodi is its parent, so it restarts it (Steam Input keeps following it) and
-  reopens what its tile opened, the last channel for Live TV. It waits 5 s first so the
+  reopens what its tile opened, the last channel for Live TV (`ResumeChannel`: an open Kodi
+  accepted is not resent for 45 s, since a second open cancels the add-on's resolve of the
+  first, and resent every 6 s that left Live TV on Kodi's home screen). It waits 5 s first so the
   helper can copy the crash log aside, and gives up after three restarts in 15 minutes. A
   crash after Kodi's own last log line is a close and is not restarted. The crash is
   still an ERROR in the health check. A restarted Kodi, like any TV app the helper finds
