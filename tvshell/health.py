@@ -24,10 +24,16 @@ What counts as a problem:
 - **focus**: Windows refusing most of the helper's focus changes. A refused focus is a
   controller that talks to the wrong screen, which is what the person sees.
 - **helper-down**: the tray helper is not running, so nothing above is being recorded.
+- **mark**: a problem the person marked on the TV (`marks/<time>/`, Minus and Plus held or
+  the tray) that no fixer has resolved yet: no `resolved.txt` in its folder. The fixer
+  writes that file, saying what it found and changed, once it has dealt with the mark.
 
 The window is the last `WINDOW`, cut at `DEVKIT_HEALTH_SINCE` (when this machine installed
 the code it runs now) when devkit sets it, else at the moment the installed helper was
-built: a deployed fix makes what came before it history, not a finding. A PC that never
+built: a deployed fix makes what came before it history, not a finding. Marks are not cut:
+a deploy is not a fix for what the person saw. On 2026-12-09 a mark at 21:35 went red, an
+unrelated merge at 21:40 held its fixer for a re-test, and the deploy at 22:01 made the mark
+history, so no fixer ever went. A PC that never
 ran the helper (none installed, no log) is healthy: there is nothing of it to read.
 
     python -m tvshell.health            # check, write the artifact, exit 1 on any problem
@@ -72,7 +78,15 @@ CRASH = "crash"
 ERROR = "error"
 FOCUS = "focus"
 HELPER_DOWN = "helper-down"
-KINDS = (CRASH, ERROR, FOCUS, HELPER_DOWN)
+MARK = "mark"
+KINDS = (CRASH, ERROR, FOCUS, HELPER_DOWN, MARK)
+# A mark's folder is named for when it was taken (`Marks.Take` in helper/TvShell.cs).
+MARK_NAME = re.compile(r"^\d{8}-\d{6}$")
+MARK_STAMP = "%Y%m%d-%H%M%S"
+# The file a fixer writes in a mark's folder once it has dealt with it.
+RESOLVED = "resolved.txt"
+# The ERROR the helper logs for a mark: a `mark` finding, not an `error` one.
+MARK_ERROR = "problem marked on the TV"
 # A note, not a kind: recorded in the artifact, never a red test.
 CRASH_ON_EXIT = "crash-on-exit"
 # Kodi's last log line, after it has saved its settings and the EPG and unloaded everything.
@@ -315,7 +329,7 @@ def error_findings(entries: Sequence[Entry]) -> list[Finding]:
     """One finding per distinct ERROR message (numbers aside), with its count. Pure."""
     groups: dict[str, list[Entry]] = {}
     for e in entries:
-        if e.level == "ERROR":
+        if e.level == "ERROR" and not e.message.startswith(MARK_ERROR):
             groups.setdefault(re.sub(r"\d+", "#", e.message), []).append(e)
     found = []
     for same in groups.values():
@@ -350,6 +364,39 @@ def focus_finding(entries: Sequence[Entry]) -> Finding | None:
         [e.message for e in refused[-20:]],
         "helper/focus-refused",
     )
+
+
+def mark_finding(marks_dir: Path, now: _dt.datetime) -> Finding | None:
+    """One finding for every mark of the last `WINDOW` with no `RESOLVED` file, or None.
+
+    One id for all of them: a single fixer reads every open mark, newest first. A deploy
+    does not cut this window, only a fixer's `RESOLVED` file closes a mark."""
+    try:
+        folders = [p for p in marks_dir.iterdir() if p.is_dir() and MARK_NAME.match(p.name)]
+    except OSError:
+        return None
+    open_marks = []
+    for folder in folders:
+        taken = _dt.datetime.strptime(folder.name, MARK_STAMP)
+        if now - WINDOW <= taken <= now and not (folder / RESOLVED).exists():
+            open_marks.append((taken, folder))
+    if not open_marks:
+        return None
+    open_marks.sort(reverse=True)
+    newest = open_marks[0]
+    evidence = []
+    for taken, folder in open_marks:
+        try:
+            why = (folder / "why.txt").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            why = ""
+        evidence.append(f"{folder}: {why}" if why else str(folder))
+    summary = (
+        f"{len(open_marks)} problem(s) marked on the TV with no fixer's {RESOLVED}, "
+        f"newest {newest[1]}: start there, and write {RESOLVED} in each mark's folder "
+        "saying what was found and changed"
+    )
+    return Finding(MARK, newest[0].strftime(STAMP), summary, evidence, "helper/marks")
 
 
 def since_from_env(env: Mapping[str, str]) -> _dt.datetime | None:
@@ -416,6 +463,11 @@ class Places:
     kodi_dir: Path = KODI_DIR
     installed: Path = INSTALL_DIR / "TvShell.exe"
 
+    @property
+    def marks_dir(self) -> Path:
+        """Where the helper keeps marks: beside its log, as `Marks.Take` writes them."""
+        return self.log_dir / "marks"
+
 
 def check(
     now: _dt.datetime | None = None,
@@ -438,6 +490,9 @@ def check(
     focus = focus_finding(entries)
     if focus:
         findings.append(focus)
+    marked = mark_finding(places.marks_dir, now)
+    if marked:
+        findings.append(marked)
     if not helpers():
         findings.append(
             Finding(
