@@ -2260,16 +2260,40 @@ static class KodiSync {
         } catch { return new string[0]; }
     }
 
-    // Stops the playing channel and opens it again; true when it did. A video that is not a channel
-    // (CBC Gem, a recording) is left alone.
+    // How long Reopen waits for the stuck player to close, and for each open to start playing.
+    const int CloseWaitMs = 10000, PlayWaitMs = 8000, MaxOpens = 3;
+
+    // Polls `done` every half second for up to `ms`; true once it holds.
+    static bool WaitFor(Func<bool> done, int ms) {
+        for (var until = DateTime.Now.AddMilliseconds(ms); ; Thread.Sleep(500)) {
+            if (done()) return true;
+            if (DateTime.Now > until) return false;
+        }
+    }
+
+    // Stops the playing channel and opens it again; true when it plays again. A video that is not a
+    // channel (CBC Gem, a recording) is left alone. Kodi answers OK to a Player.Open that arrives while
+    // the stuck player is still closing and then drops it: on 2026-12-09 the close took 1.8 s, the open
+    // came at 1.5 s, and Live TV sat on Kodi's home screen until the owner found it eight minutes later.
+    // So the open waits until Kodi has no player, and is sent again until Kodi reports one playing.
     static bool Reopen() {
         var m = System.Text.RegularExpressions.Regex.Match(
             KodiLauncher.Rpc("Player.GetItem", "{\"playerid\":1,\"properties\":[]}"),
             "\"id\":(\\d+)[^{}]*\"type\":\"channel\"");
         if (!m.Success) return false;
+        string ch = m.Groups[1].Value;
         if (!KodiLauncher.Rpc("Player.Stop", "{\"playerid\":1}").Contains("\"OK\"")) return false;
-        Thread.Sleep(1500);
-        return KodiLauncher.Rpc("Player.Open", "{\"item\":{\"channelid\":" + m.Groups[1].Value + "}}").Contains("\"OK\"");
+        if (!WaitFor(() => !KodiLauncher.IsPlaying(), CloseWaitMs))
+            Cfg.Warn("kodi launcher: Kodi's player was still closing " + CloseWaitMs / 1000 + " s after Player.Stop -> opening channel " + ch + " anyway");
+        for (int i = 1; i <= MaxOpens; i++) {
+            KodiLauncher.Rpc("Player.Open", "{\"item\":{\"channelid\":" + ch + "}}");
+            if (WaitFor(KodiLauncher.IsPlaying, PlayWaitMs)) {
+                Cfg.Log("kodi launcher: channel " + ch + " playing again" + (i > 1 ? " (open " + i + ")" : ""));
+                return true;
+            }
+        }
+        Cfg.Warn("kodi launcher: channel " + ch + " did not play again after " + MaxOpens + " opens");
+        return false;
     }
 
     // One look at Kodi's log; reopens the channel when it is stuck. True when it reopened it.
@@ -2457,7 +2481,7 @@ static class KodiLauncher {
         }
         return false;
     }
-    static bool IsPlaying() { return Rpc("Player.GetActivePlayers", "{}").Contains("playerid"); }
+    internal static bool IsPlaying() { return Rpc("Player.GetActivePlayers", "{}").Contains("playerid"); }
 
     // Stops Kodi's video player, if one is playing; true when it did. Audio (radio) is left alone.
     internal static bool StopVideo() {

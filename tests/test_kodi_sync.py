@@ -14,6 +14,7 @@ import json
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,8 @@ COVERS = (
     "KodiSync.ShouldReopen",
     "KodiSync.Tail",
     "KodiSync.Reopen",
+    "KodiSync.WaitFor",
+    "KodiLauncher.IsPlaying",
     "KodiSync.Tick",
     "KodiSync.StuckCli",
     "KodiSync.PlanCli",
@@ -39,6 +42,7 @@ USAGE = 254
 NOW = dt.datetime(2026, 12, 8, 15, 44, 0)
 CHANNEL = {"item": {"id": 345, "label": "South Park", "type": "channel"}}
 MOVIE = {"item": {"id": -1, "label": "A film", "type": "movie"}}
+PLAYER = [{"playerid": 1, "playertype": "internal", "type": "video"}]
 
 
 def stamp(t: dt.datetime) -> str:
@@ -131,14 +135,38 @@ def test_a_malformed_plan_call_is_a_usage_error(exe, args):
 
 
 class FakeKodi:
-    """Answers one JSON-RPC call per connection, as the helper makes them."""
+    """Answers one JSON-RPC call per connection, as the helper makes them.
 
-    def __init__(self, item):
-        self.answers = {"Player.GetItem": item, "Player.Stop": "OK", "Player.Open": "OK"}
+    Like Kodi 21.3 on 2026-12-09, its player takes ``close_seconds`` to close after
+    ``Player.Stop``, still listed as active meanwhile, and a ``Player.Open`` that arrives
+    before it has closed is answered OK and dropped. ``opens_play`` False is a channel
+    that never starts again.
+    """
+
+    def __init__(self, item, close_seconds: float = 0.0, opens_play: bool = True):
+        self.item, self.close_seconds, self.opens_play = item, close_seconds, opens_play
+        self.playing, self.closed_at = True, 0.0
         self.calls: list[tuple[str, dict]] = []
         self.server = socket.create_server(("127.0.0.1", 0))
         self.port = self.server.getsockname()[1]
         threading.Thread(target=self.serve, daemon=True).start()
+
+    def closing(self) -> bool:
+        return time.monotonic() < self.closed_at
+
+    def answer(self, method: str):
+        if method == "Player.GetItem":
+            return self.item
+        if method == "Player.Stop":
+            self.playing, self.closed_at = False, time.monotonic() + self.close_seconds
+            return "OK"
+        if method == "Player.Open":
+            if not self.closing() and self.opens_play:
+                self.playing = True
+            return "OK"
+        if method == "Player.GetActivePlayers":
+            return PLAYER if self.playing or self.closing() else []
+        raise AssertionError(method)
 
     def serve(self):
         while True:
@@ -149,17 +177,21 @@ class FakeKodi:
             with conn:
                 call = json.loads(conn.recv(65536))
                 self.calls.append((call["method"], call["params"]))
-                reply = {"id": call["id"], "jsonrpc": "2.0", "result": self.answers[call["method"]]}
+                reply = {"id": call["id"], "jsonrpc": "2.0", "result": self.answer(call["method"])}
                 conn.sendall(json.dumps(reply, separators=(",", ":")).encode())
                 conn.recv(1)  # until the helper hangs up
+
+    def methods(self) -> list[str]:
+        """The calls made, without the polls of Player.GetActivePlayers."""
+        return [method for method, _ in self.calls if method != "Player.GetActivePlayers"]
 
 
 @pytest.fixture
 def fake():
     made: list[FakeKodi] = []
 
-    def make(item):
-        made.append(FakeKodi(item))
+    def make(item, **kw):
+        made.append(FakeKodi(item, **kw))
         return made[-1]
 
     yield make
@@ -180,20 +212,36 @@ def tick(exe: Path, port: int, log: Path, ticks: int = 1) -> int:
 def test_a_stuck_channel_is_stopped_and_opened_again(exe, fake, tmp_path):
     kodi = fake(CHANNEL)
     assert tick(exe, kodi.port, stuck_now(tmp_path)) == 1
-    assert [method for method, _ in kodi.calls] == ["Player.GetItem", "Player.Stop", "Player.Open"]
-    assert kodi.calls[-1][1] == {"item": {"channelid": 345}}
+    assert kodi.methods() == ["Player.GetItem", "Player.Stop", "Player.Open"]
+    assert ("Player.Open", {"item": {"channelid": 345}}) in kodi.calls
+    assert kodi.playing
+
+
+def test_the_channel_is_opened_only_once_the_stuck_player_has_closed(exe, fake, tmp_path):
+    # 2026-12-09 21:26: the stuck player took 1.8 s to close, the open came at 1.5 s, Kodi
+    # answered OK and dropped it, and Live TV sat on Kodi's home screen until the owner
+    # came back to it eight minutes later and marked it.
+    kodi = fake(CHANNEL, close_seconds=2.5)
+    assert tick(exe, kodi.port, stuck_now(tmp_path)) == 1
+    assert kodi.playing
+
+
+def test_a_channel_that_never_plays_again_is_not_counted_as_reopened(exe, fake, tmp_path):
+    kodi = fake(CHANNEL, opens_play=False)
+    assert tick(exe, kodi.port, stuck_now(tmp_path)) == 0
+    assert kodi.methods().count("Player.Open") == 3
 
 
 def test_it_is_reopened_once_while_the_old_errors_are_still_in_the_log(exe, fake, tmp_path):
     kodi = fake(CHANNEL)
     assert tick(exe, kodi.port, stuck_now(tmp_path), ticks=3) == 1
-    assert [method for method, _ in kodi.calls].count("Player.Open") == 1
+    assert kodi.methods().count("Player.Open") == 1
 
 
 def test_a_video_that_is_not_a_channel_is_left_alone(exe, fake, tmp_path):
     kodi = fake(MOVIE)
     assert tick(exe, kodi.port, stuck_now(tmp_path)) == 0
-    assert [method for method, _ in kodi.calls] == ["Player.GetItem"]
+    assert kodi.methods() == ["Player.GetItem"]
 
 
 def test_a_playing_channel_is_not_touched(exe, fake, tmp_path):

@@ -145,7 +145,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   sometimes on inputstream.adaptive too: an ad break leaves the audio clock minutes off, Kodi
   logs "large audio sync error" twenty times a second over one frozen frame (55 minutes on
   2026-12-08), and only reopening the channel clears it. So the Live TV launcher reads Kodi's
-  log every second and, after 20 s of that, stops and reopens the channel (`KodiSync`): a WARN,
+  log every second and, after 20 s of that, stops and reopens the channel (`KodiSync`). The open
+  waits until Kodi has no player and is repeated until one plays: Kodi answers OK to an open sent
+  while the stuck player is still closing and drops it, which left Live TV on Kodi's home screen. A
+  WARN,
   at most once a minute and three times in 15 minutes, then an ERROR. A restarted Kodi's window takes focus by itself before
   the helper sees it, so the helper remembers whether the game had focus when Kodi's window
   went, and gives it back to the game, with Kodi behind it, when Kodi returns within 90 s.
