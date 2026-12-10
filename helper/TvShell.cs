@@ -2011,6 +2011,7 @@ static class Program {
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
         if (mode == "kodi-restart") return KodiLauncher.RestartCli(args);
+        if (mode == "kodi-resume") return KodiLauncher.ResumeCli(args);
         if (mode == "kodi-sync-stuck") return KodiSync.StuckCli(args);
         if (mode == "kodi-sync-plan") return KodiSync.PlanCli(args);
         if (mode == "kodi-sync-tick") return KodiSync.TickCli(args);
@@ -2390,7 +2391,7 @@ static class KodiSync {
     const int CloseWaitMs = 10000, PlayWaitMs = 8000, MaxOpens = 3;
 
     // Polls `done` every half second for up to `ms`; true once it holds.
-    static bool WaitFor(Func<bool> done, int ms) {
+    internal static bool WaitFor(Func<bool> done, int ms) {
         for (var until = DateTime.Now.AddMilliseconds(ms); ; Thread.Sleep(500)) {
             if (done()) return true;
             if (DateTime.Now > until) return false;
@@ -2493,16 +2494,8 @@ static class KodiLauncher {
             } catch (Exception ex) { Cfg.Error("kodi launcher: cannot start " + Cfg.KodiExe + ": " + ex.Message); return null; }
         };
         Action<string> Open = t => {
-            if (t == "tv") {
-                // Resume the last-watched channel. PVR channels load a few seconds after start, so retry.
-                bool playing = false;
-                for (int i = 0; i < 15 && !(playing = IsPlaying()); i++) {
-                    var ch = LastChannel();
-                    if (ch > 0) { Rpc("Player.Open", "{\"item\":{\"channelid\":" + ch + "}}"); Cfg.Log("kodi launcher: playing channel " + ch); Thread.Sleep(6000); }
-                    else Thread.Sleep(2000);
-                }
-                if (!playing) Cfg.Warn("kodi launcher: no channel started playing after 15 tries");
-            } else if (Sections.ContainsKey(t)) {
+            if (t == "tv") ResumeChannel(ResumeWaitMs, ResumeOpens);
+            else if (Sections.ContainsKey(t)) {
                 Builtin("PlayerControl(Stop)"); Thread.Sleep(500);
                 Builtin(Sections[t]);
             } else Cfg.Warn("kodi launcher: unknown section '" + t + "'");
@@ -2624,6 +2617,44 @@ static class KodiLauncher {
         if (args.Length != 2 || !int.TryParse(args[1], out port) || port < 1 || port > 65535) return 254;
         rpcPort = port;
         return StopVideo() ? 1 : 0;
+    }
+
+    // Resumes the last-watched channel once Kodi has started; true once Kodi plays. PVR channels load
+    // a few seconds after start, so the lookup is retried. An open Kodi accepted is not sent again
+    // until `waitMs` has passed: Kodi resolves the channel's stream through its add-on after answering
+    // OK, and a second open cancels the first one's. After the crash restart of 2026-12-10 12:41 that
+    // resolve took longer than the 6 s the launcher then waited between opens, so each open cancelled
+    // the last, all 15 were spent by 12:42:34, and Live TV sat on Kodi's home screen; Kodi played
+    // the channel at 12:43:04, from opens still queued. An open Kodi did not accept is logged with
+    // its answer and retried after `RetryMs`, as the channels may not be ready yet.
+    const int ResumeWaitMs = 45000, ResumeOpens = 3, ResumeLookups = 15, RetryMs = 6000;
+    internal static bool ResumeChannel(int waitMs, int maxOpens) {
+        int opens = 0;
+        for (int look = 0; look < ResumeLookups && opens < maxOpens; look++) {
+            if (IsPlaying()) return true;
+            int ch = LastChannel();
+            if (ch <= 0) { Thread.Sleep(2000); continue; }
+            string answer = Rpc("Player.Open", "{\"item\":{\"channelid\":" + ch + "}}");
+            bool accepted = answer.Contains("\"OK\"");
+            if (accepted) opens++;
+            Cfg.Log("kodi launcher: playing channel " + ch + (accepted ? "" : " (Kodi answered: "
+                + (answer.Length > 200 ? answer.Substring(0, 200) : answer) + ")"));
+            if (KodiSync.WaitFor(IsPlaying, accepted ? waitMs : RetryMs)) return true;
+        }
+        Cfg.Warn("kodi launcher: no channel started playing after " + opens + " accepted opens, "
+            + waitMs / 1000 + " s apart");
+        return false;
+    }
+
+    // `TvShell.exe kodi-resume <port> [<wait ms> <opens>]`: ResumeChannel against a Kodi on that
+    // local port; exits 1 when a channel plays, 0 when none did, 254 on bad arguments.
+    public static int ResumeCli(string[] args) {
+        int port, waitMs = ResumeWaitMs, opens = ResumeOpens;
+        if ((args.Length != 2 && args.Length != 4) || !int.TryParse(args[1], out port) || port < 1 || port > 65535
+            || (args.Length == 4 && (!int.TryParse(args[2], out waitMs) || waitMs < 0 || !int.TryParse(args[3], out opens) || opens < 1)))
+            return 254;
+        rpcPort = port;
+        return ResumeChannel(waitMs, opens) ? 1 : 0;
     }
 
     // Most recently watched TV channel (or the first channel if none watched yet); 0 if channels aren't loaded.
