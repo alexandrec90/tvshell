@@ -1333,22 +1333,44 @@ static class Trace {
 // another's call); a watchdog thread of its own traces a step held past LimitMs, once, with the
 // windows Windows reports hung at that moment. On 2026-12-10 at 20:50 the thread was stuck 16 s
 // and the trace had nothing between its last line and the late focus event: nothing named what
-// it was waiting on, so the "stall" line is that evidence.
+// it was waiting on, so the "stall" line is that evidence. At 22:50 the same evening it named
+// "the controller's input" held 3.1 s, and the focus event behind the ERROR came 44 s late: the
+// line said neither how long the step was held nor which part of it, so a step that was traced
+// is traced again when the thread moves on (Moved), with how long it was held and what came
+// next, and the controller's input is split into its parts.
 static class Stall {
     public static int LimitMs = 3000;
     public sealed class Was { internal string Step; internal long Since; }
     static readonly object gate = new object();
-    static string step; static long since, serial, reported = -1;
+    static string step, moved; static long since, serial, reported = -1;
     static Thread watcher;
     public static Was Enter(string s) {
         lock (gate) {
             var was = new Was { Step = step, Since = since };
+            Moved(s);
             step = s; since = Stopwatch.GetTimestamp(); serial++;
             return was;
         }
     }
     public static void Leave(Was was) {
-        lock (gate) { step = was == null ? null : was.Step; since = was == null ? 0 : was.Since; serial++; }
+        lock (gate) {
+            Moved(was == null ? null : was.Step);
+            step = was == null ? null : was.Step; since = was == null ? 0 : was.Since; serial++;
+        }
+    }
+    // Called under the lock before the step changes: a step already traced as held gets its end.
+    static void Moved(string next) {
+        if (step == null || reported != serial) return;
+        moved = "the helper's thread was in " + step + " for " + Seconds(since) + " s, then "
+            + (next ?? "back to waiting for messages");
+    }
+    static string Seconds(long from) {
+        long ms = (Stopwatch.GetTimestamp() - from) * 1000 / Stopwatch.Frequency;
+        return (ms / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+    }
+    // The end of a held step, once, or null. Never waits on the helper's thread.
+    public static string TakeMoved() {
+        lock (gate) { var m = moved; moved = null; return m; }
     }
     // The line to trace now, or null: a step held at least LimitMs, not traced yet.
     public static string Check() {
@@ -1378,7 +1400,10 @@ static class Stall {
         watcher = new Thread(() => {
             while (true) {
                 Thread.Sleep(250);
-                try { var line = Check(); if (line != null) sink(line + "; " + Hung()); } catch { }
+                try {
+                    var end = TakeMoved(); if (end != null) sink(end);
+                    var line = Check(); if (line != null) sink(line + "; " + Hung());
+                } catch { }
             }
         }) { IsBackground = true, Name = "stall watch" };
         watcher.Start();
@@ -1386,7 +1411,9 @@ static class Stall {
     // `TvShell.exe stall-watch`: the watchdog against a step this thread holds. 0: passed; 1: a
     // fresh step was reported; 2: a step held past the limit was not; 3: it was reported twice;
     // 4: a step left was reported; 5: the step a nested one returned to was not; 6: the
-    // watchdog thread did not trace a held step.
+    // watchdog thread did not trace a held step; 7: a held step's end was not traced with how
+    // long it was held and what came next; 8: an end was traced for a step never reported held,
+    // or twice; 9: the watchdog thread did not trace a held step's end.
     public static int Cli() {
         LimitMs = 300;
         var outer = Enter("a test step");
@@ -1396,19 +1423,30 @@ static class Stall {
         if (line == null || !line.Contains("a test step")) return 2;
         if (Check() != null) return 3;
         var inner = Enter("a nested step");
+        var end = TakeMoved();
+        if (end == null || !end.Contains("was in a test step for 0.") || !end.EndsWith("then a nested step")) return 7;
+        if (TakeMoved() != null) return 8;
         Leave(inner);
+        if (TakeMoved() != null) return 8;
         Thread.Sleep(450);
         line = Check();
         if (line == null || !line.Contains("a test step")) return 5;
         Leave(outer);
+        end = TakeMoved();
+        if (end == null || !end.Contains("was in a test step for ") || !end.EndsWith("then back to waiting for messages")) return 7;
         Thread.Sleep(450);
         if (Check() != null) return 4;
-        string seen = null;
-        Start(l => { seen = l; });
+        var lines = new List<string>();
+        Start(l => { lock (lines) lines.Add(l); });
         var held = Enter("a watched step");
         Thread.Sleep(1200);
         Leave(held);
-        return seen != null && seen.Contains("a watched step") && seen.Contains("hung") ? 0 : 6;
+        Thread.Sleep(600);
+        lock (lines) {
+            if (!lines.Any(l => l.Contains("has been in a watched step") && l.Contains("hung"))) return 6;
+            if (!lines.Any(l => l.Contains("was in a watched step for 1.") && l.EndsWith("then back to waiting for messages"))) return 9;
+        }
+        return 0;
     }
 }
 
@@ -3452,23 +3490,29 @@ class Helper : Form {
             } catch (Exception ex) { Fault("display state", ex); }
         }
         if (m.Msg == 0x00FF) {  // WM_INPUT
+            // Each part named (Stall): one of these held the thread 3.1 s or more on 2026-12-10
+            // 22:50, before the first report reached OnPadReport, and nothing said which.
             try {
+                Stall.Enter("the controller's input: reading its size from Windows");
                 uint hdr = (uint)(8 + 2 * IntPtr.Size), size = 0;
                 N.GetRawInputData(m.LParam, 0x10000003, IntPtr.Zero, ref size, hdr);
                 if (size > hdr + 8) {
                     IntPtr buf = Marshal.AllocHGlobal((int)size);
                     try {
+                        Stall.Enter("the controller's input: reading " + size + " bytes from Windows");
                         if (N.GetRawInputData(m.LParam, 0x10000003, buf, ref size, hdr) == size && Marshal.ReadInt32(buf) == 2 /*RIM_TYPEHID*/) {
                             int each = Marshal.ReadInt32(buf, (int)hdr), count = Marshal.ReadInt32(buf, (int)hdr + 4);
                             for (int i = 0; i < count && each > 0; i++) {
                                 var rep = new byte[each];
                                 Marshal.Copy(IntPtr.Add(buf, (int)hdr + 8 + i * each), rep, 0, each);
+                                Stall.Enter("the controller's report " + (i + 1) + " of " + count + " (id 0x" + rep[0].ToString("X2") + ", " + each + " bytes)");
                                 OnPadReport(rep);
                             }
                         }
                     } finally { Marshal.FreeHGlobal(buf); }
                 }
             } catch (Exception ex) { Fault("raw input", ex); }
+            Stall.Enter("the controller's input: Windows' default handling");
         }
         base.WndProc(ref m);
         } finally { Stall.Leave(was); }
