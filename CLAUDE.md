@@ -50,13 +50,22 @@ when there are exactly two. No match means no TV, and the helper moves nothing. 
 never guesses, because after a bad boot the driver can bring the displays up in a
 different layout.
 
+**The TV's resolution is kept at `mode=` in `tv.cfg`** (`TvMode`), e.g. `mode=1280x768`.
+Windows keeps a layout for each set of monitors, and a new set starts from a mode Windows
+picks: the second Dell (2026-12-10) made one with the plasma at 1024x768, which it shows
+with the right side off the screen, while every window the helper placed fitted it. When
+the TV is in another mode the helper sets it back, keeping the TV's edge against the desk,
+through `SetDisplayConfig` and then `ChangeDisplaySettingsEx`, each read back; three times
+in ten minutes and it leaves it with an ERROR. Without `mode=` it never touches the TV's
+resolution. `verify` checks it, and its drill puts the TV in 1024x768 for real.
+
 **The desk is the primary display, and the helper keeps it so** (`DeskPrimary`). The
 plasma reports its own identity when it is on at boot and its adapter's when it is not,
 Windows keeps a separate layout for each, and one of them had the TV as primary: taskbar
 and sign-in on a screen nobody at the desk can see. When the display `tv.cfg` names is
 the primary one of exactly two, the helper makes the other primary with the TV to its
-right. That is the one display setting it changes, and only then: with no `tv.cfg`, or
-any other number of displays, it leaves them alone. It uses `SetDisplayConfig`, because
+right. That and the TV's `mode=` are the only display settings it changes, and this one
+only then: with no `tv.cfg`, or any other number of displays, it leaves them alone. It uses `SetDisplayConfig`, because
 `ChangeDisplaySettingsEx` refuses any change naming the TV while Windows has it in a
 mode that is not in its mode list (852x480, the default it picked for the plasma).
 
