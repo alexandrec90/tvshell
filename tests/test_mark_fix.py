@@ -58,7 +58,10 @@ def test_a_mark_starts_its_fixer_session_itself(exe):
 
 def test_a_trailing_slash_on_either_path_changes_nothing(exe):
     plain = session(exe, r"C:\dev\devkit", MARK).stdout
-    assert session(exe, "C:\\dev\\devkit\\", MARK + "\\").stdout.splitlines()[0] == plain.splitlines()[0]
+    assert (
+        session(exe, "C:\\dev\\devkit\\", MARK + "\\").stdout.splitlines()[0]
+        == plain.splitlines()[0]
+    )
     assert "mark-20261211-164215 " in session(exe, r"C:\dev\devkit", MARK + "\\").stdout
 
 
@@ -70,6 +73,7 @@ def test_no_devkit_or_no_mark_no_session(exe, devkit, mark):
 @pytest.mark.parametrize("args", [(), ("a",), ("a", "b", "c")])
 def test_mark_fix_session_usage(exe, args):
     assert run(exe, "mark-fix-session", *args).returncode == USAGE
+
 
 USAGE = 254
 
