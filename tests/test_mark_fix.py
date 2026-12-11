@@ -52,6 +52,9 @@ def test_a_mark_starts_its_fixer_session_itself(exe):
     assert MARK in prompt
     assert "resolved.txt" in prompt
     assert "--no-drill" in prompt
+    # Regression (2026-12-11, devkit ledger ad134cbd): the tree is bare, and a bare `uv sync`
+    # leaves out the `dev` extra pytest is in; the prompt names the command that installs it.
+    assert "uv sync --all-extras --all-groups" in prompt
     # one argument: no quote inside it
     assert prompt[1:-1].count('"') == 0
 

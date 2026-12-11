@@ -379,8 +379,15 @@ def focus_finding(entries: Sequence[Entry]) -> Finding | None:
 def mark_finding(marks_dir: Path, now: _dt.datetime) -> Finding | None:
     """One finding for every mark of the last `WINDOW` with no `RESOLVED` file, or None.
 
-    One id for all of them: a single fixer reads every open mark, newest first. A deploy
-    does not cut this window, only a fixer's `RESOLVED` file closes a mark."""
+    One finding for all of them, so a single fixer reads every open mark, newest first. A
+    deploy does not cut this window, only a fixer's `RESOLVED` file closes a mark.
+
+    Its id names the oldest open mark (`helper/marks/<stamp>`), not the marks as a class.
+    devkit's fix pass counts fixers per id and escalates one left red after two: under one
+    id for every mark, two fixers that each resolved their mark were read as fixers that
+    left it unchanged once a third mark came (fixers-exhausted 9b7c0a3c, 2026-12-11: marks
+    14:14, 16:40 and 16:42). The oldest names the problem that has waited longest, and it
+    moves only when that mark is resolved: a fixer that leaves it open still counts."""
     try:
         folders = [p for p in marks_dir.iterdir() if p.is_dir() and MARK_NAME.match(p.name)]
     except OSError:
@@ -406,7 +413,8 @@ def mark_finding(marks_dir: Path, now: _dt.datetime) -> Finding | None:
         f"newest {newest[1]}: start there, and write {RESOLVED} in each mark's folder "
         "saying what was found and changed"
     )
-    return Finding(MARK, newest[0].strftime(STAMP), summary, evidence, "helper/marks")
+    oldest = open_marks[-1][1].name
+    return Finding(MARK, newest[0].strftime(STAMP), summary, evidence, f"helper/marks/{oldest}")
 
 
 def since_from_env(env: Mapping[str, str]) -> _dt.datetime | None:
