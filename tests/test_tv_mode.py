@@ -104,23 +104,23 @@ def test_plan_with_bad_arguments_is_an_error(exe, args):
 
 @pytest.mark.ci_e2e
 @pytest.mark.parametrize(
-    ("tv", "others", "expected"),
+    ("wanted", "tv", "others", "expected"),
     [
         # regression: this PC since 2026-12-10, the TV left of two desk monitors; it keeps its
         # right edge against the desk, so widening it overlaps nothing
-        ("-2944,0,1024,768", ["-1920,0,1920,1200", "0,0,1920,1200"], "-3200,0"),
-        # back the other way: narrowing it leaves no gap
-        ("-3200,0,1280,768", ["-1920,0,1920,1200", "0,0,1920,1200"], "-2944,0"),
+        ("1280x768", "-2944,0,1024,768", ["-1920,0,1920,1200", "0,0,1920,1200"], "-3200,0"),
+        # back the other way, 1280 wide to 1024: narrowing it leaves no gap
+        ("1024x768", "-3200,0,1280,768", ["-1920,0,1920,1200", "0,0,1920,1200"], "-2944,0"),
         # the TV right of the desk keeps its left edge
-        ("1920,0,1024,768", ["0,0,1920,1200"], "1920,0"),
+        ("1280x768", "1920,0,1024,768", ["0,0,1920,1200"], "1920,0"),
         # touching at the edge but not side by side (the other one is below): top-left kept
-        ("-2944,0,1024,768", ["-1920,800,1920,1200"], "-2944,0"),
+        ("1280x768", "-2944,0,1024,768", ["-1920,800,1920,1200"], "-2944,0"),
         # alone
-        ("0,0,1024,768", [], "0,0"),
+        ("1280x768", "0,0,1024,768", [], "0,0"),
     ],
 )
-def test_place(exe, tv, others, expected):
-    done = tv_mode(exe, "place", "1280x768", tv, *others)
+def test_place(exe, wanted, tv, others, expected):
+    done = tv_mode(exe, "place", wanted, tv, *others)
     assert done.returncode == 0
     assert done.stdout.strip() == expected
 
