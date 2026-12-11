@@ -1640,6 +1640,50 @@ static class OwnPriority {
     }
 }
 
+// The helper's pages stay in memory (`WorkingSetFloor`). On 2026-12-11 at 16:37, with the game
+// loading and Docker running, the PC's free memory fell from 2.9 GB to 1.3 GB, Windows trimmed
+// the helper from 29 MB to 17 MB, and its thread and the stall watchdog's both froze in whatever
+// step they were in (the controller's report, the primary display, the game) for up to 58 s: a
+// focus change reached it 118 s late and the controller did nothing on the TV. It ran at normal
+// priority (OwnPriority) and every method was compiled (Warm), so what was left to wait on was
+// the disk, for each trimmed page touched again. A hard minimum working set above everything the
+// helper holds keeps Windows from trimming it; it costs the PC those few tens of MB.
+static class WorkingSetFloor {
+    public const long MinBytes = 96L * 1024 * 1024, MaxBytes = 512L * 1024 * 1024;
+    const uint HardMinEnable = 0x1, HardMaxDisable = 0x8;
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessWorkingSetSizeEx(IntPtr p, UIntPtr min, UIntPtr max, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessWorkingSetSizeEx(IntPtr p, out UIntPtr min, out UIntPtr max, out uint flags);
+
+    // Pure: whether a process with this minimum and these flags is held at the floor.
+    public static bool Held(long min, uint flags) { return (flags & HardMinEnable) != 0 && min >= MinBytes; }
+
+    // Sets the floor and reads it back; true when Windows holds it. A refusal is an ERROR: the
+    // helper then stalls again whenever the PC runs short of memory.
+    public static bool Ensure() {
+        var me = GetCurrentProcess();
+        if (!SetProcessWorkingSetSizeEx(me, new UIntPtr((ulong)MinBytes), new UIntPtr((ulong)MaxBytes), HardMinEnable | HardMaxDisable)) {
+            Cfg.Error("Windows refused the helper a working-set floor of " + MinBytes / (1024 * 1024) + " MB (error "
+                + Marshal.GetLastWin32Error() + "); with the PC short of memory its thread can stall for a minute");
+            return false;
+        }
+        UIntPtr min, max; uint flags;
+        bool held = GetProcessWorkingSetSizeEx(me, out min, out max, out flags) && Held((long)min.ToUInt64(), flags);
+        if (!held) Cfg.Error("the helper's working-set floor did not hold (minimum " + min.ToUInt64() / (1024 * 1024) + " MB, flags 0x" + flags.ToString("X") + ")");
+        return held;
+    }
+
+    // `TvShell.exe working-set-floor held <min bytes> <flags>`: exits 1 when Held, 0 when not, 254
+    // on bad arguments. `working-set-floor ensure`: runs Ensure on this process, exits 0 when the
+    // floor holds, 1 when not.
+    public static int Cli(string[] args) {
+        if (args.Length == 2 && args[1] == "ensure") return Ensure() ? 0 : 1;
+        long min; uint flags;
+        if (args.Length != 4 || args[1] != "held" || !long.TryParse(args[2], out min) || !uint.TryParse(args[3], out flags)) return 254;
+        return Held(min, flags) ? 1 : 0;
+    }
+}
+
 // What the helper's thread is doing, for when it stops answering. Each handler on that thread
 // names its step (Enter) and puts back what was there when done (Leave: a handler can run inside
 // another's call); a watchdog thread of its own traces a step held past LimitMs, once, with the
@@ -1655,8 +1699,11 @@ static class Stall {
     public sealed class Was { internal string Step; internal long Since; }
     static readonly object gate = new object();
     static string step, moved; static long since, serial, reported = -1;
-    // Full garbage collections when the held step was reported, for its end line.
+    // Full garbage collections, page faults and CPU time when the held step was reported, for its
+    // end line: on 2026-12-11 a 58 s hold named no hung window, and whether the thread was
+    // running, waiting on the disk for its own pages or given no CPU at all was a guess.
     static int reportedGcs;
+    static long reportedFaults, reportedCpuMs;
     static Thread watcher;
     public static Was Enter(string s) {
         lock (gate) {
@@ -1676,8 +1723,26 @@ static class Stall {
     static void Moved(string next) {
         if (step == null || reported != serial) return;
         moved = "the helper's thread was in " + step + " for " + Seconds(Since(since)) + " s ("
-            + (GC.CollectionCount(2) - reportedGcs) + " full garbage collections meanwhile), then "
-            + (next ?? "back to waiting for messages");
+            + (GC.CollectionCount(2) - reportedGcs) + " full garbage collections, "
+            + (PageFaults() - reportedFaults) + " page faults and " + Seconds(CpuMs() - reportedCpuMs)
+            + " s of the helper's CPU since it was reported), then " + (next ?? "back to waiting for messages");
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    sealed class MemoryCounters {
+        public uint Size = (uint)Marshal.SizeOf(typeof(MemoryCounters)); public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
+            QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage;
+    }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", EntryPoint = "K32GetProcessMemoryInfo")] static extern bool GetProcessMemoryInfo(IntPtr p, [In, Out] MemoryCounters c, uint size);
+    // The helper's page faults so far (soft and hard: many while the thread does little is the
+    // disk), and the CPU time all its threads have had.
+    public static long PageFaults() {
+        var c = new MemoryCounters();
+        return GetProcessMemoryInfo(GetCurrentProcess(), c, c.Size) ? c.PageFaultCount : 0;
+    }
+    public static long CpuMs() {
+        try { using (var p = Process.GetCurrentProcess()) return (long)p.TotalProcessorTime.TotalMilliseconds; } catch { return 0; }
     }
     static long Since(long from) { return (Stopwatch.GetTimestamp() - from) * 1000 / Stopwatch.Frequency; }
     static string Seconds(long ms) { return (ms / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture); }
@@ -1691,7 +1756,7 @@ static class Stall {
             if (step == null || reported == serial) return null;
             long ms = Since(since);
             if (ms < LimitMs) return null;
-            reported = serial; reportedGcs = GC.CollectionCount(2);
+            reported = serial; reportedGcs = GC.CollectionCount(2); reportedFaults = PageFaults(); reportedCpuMs = CpuMs();
             return "the helper's thread has been in " + step + " for " + Seconds(ms) + " s";
         }
     }
@@ -1743,7 +1808,8 @@ static class Stall {
     // watchdog thread did not trace a held step with the hung windows and free memory; 7: a held
     // step's end was not traced with how long it was held and what came next; 8: an end was
     // traced for a step never reported held, twice, or while the thread was still in it; 9: the
-    // watchdog thread did not trace a held step's end with the free memory.
+    // watchdog thread did not trace a held step's end with the free memory; 10: a held step's end
+    // did not say the page faults and CPU time the helper had while it was held.
     public static int Cli() {
         LimitMs = 300;
         var outer = Enter("a test step");
@@ -1755,6 +1821,7 @@ static class Stall {
         var inner = Enter("a nested step");
         var end = TakeMoved();
         if (end == null || !end.Contains("was in a test step for 0.") || !end.EndsWith("then a nested step")) return 7;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(end, @"\d+ page faults and \d+\.\d s of the helper's CPU since it was reported")) return 10;
         if (TakeMoved() != null) return 8;
         Leave(inner);
         if (TakeMoved() != null) return 8;
@@ -2646,6 +2713,7 @@ static class Program {
         if (mode == "stall-watch") return Stall.Cli();
         if (mode == "warm") return Warm.Cli();
         if (mode == "own-priority") return OwnPriority.Cli(args);
+        if (mode == "working-set-floor") return WorkingSetFloor.Cli(args);
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -2697,6 +2765,7 @@ static class Program {
         using (var mtx = new Mutex(true, @"Local\TvShellHelper", out created)) {
             if (!created) { Cfg.Log("helper already running, this one exits"); return 0; }
             OwnPriority.Ensure();
+            WorkingSetFloor.Ensure();
             Application.EnableVisualStyles();
             // An exception on the UI thread is logged and the helper keeps running.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -3722,6 +3791,7 @@ class Helper : Form {
     Rectangle tvBounds = Rectangle.Empty;   // refreshed every second by Tick; empty = no TV
     IntPtr keyHook = IntPtr.Zero; N.HookProc keyHookProc;
     DateTime lastKeyReturn = DateTime.MinValue;
+    uint lastInjectedVk; DateTime lastInjectedAt = DateTime.MinValue;   // the trace's "key" lines (OnKey)
 
     void RememberDeskWindow() {
         var fg = N.GetForegroundWindow();
@@ -3741,6 +3811,13 @@ class Helper : Form {
             int msg = w.ToInt32();
             if (code >= 0 && (msg == 0x100 || msg == 0x104) /*WM_KEYDOWN, WM_SYSKEYDOWN*/ && ForegroundOnTv()) {
                 var k = (N.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(l, typeof(N.KBDLLHOOKSTRUCT));
+                // Whether Steam Input turned presses into keys for the app on the TV: on 2026-12-11
+                // 16:41 YouTube ignored a minute of presses with focus on it (mark
+                // 20261211-164215), and nothing said whether any key was sent to it.
+                if ((k.Flags & 0x12) != 0 && (k.Vk != lastInjectedVk || DateTime.Now - lastInjectedAt > TimeSpan.FromSeconds(1))) {
+                    lastInjectedVk = k.Vk; lastInjectedAt = DateTime.Now;
+                    Trace.Write("key", "injected key 0x" + k.Vk.ToString("X2") + " to 0x" + N.GetForegroundWindow().ToInt64().ToString("X") + " on the TV");
+                }
                 int act = DeskKeys.Classify(k.Vk, k.Flags);
                 if (act != DeskKeys.Ignore) {
                     if ((DateTime.Now - lastKeyReturn).TotalMilliseconds > 300) { lastKeyReturn = DateTime.Now; BeginInvoke((Action)ReturnToDesk); }
@@ -4182,6 +4259,18 @@ class Helper : Form {
                 Cfg.Log(started[0].Name + " started -> closing " + other.Name + ", one TV app at a time");
             }
         tvAppsSeen = true;
+        // Focus read again every tick, not only when it moves: a TV app's window takes focus as it
+        // opens, before the tick above counts the app as running, so the hook saw "not a TV app"
+        // and nothing moved focus again. On 2026-12-11 16:39 the BackWhenTV app was used for 40 s
+        // with "TV app used last" false; a desk window then took focus, the next press handed the
+        // TV to the game instead of the app in use, and the TV showed Big Picture (mark
+        // 20261211-164039).
+        var fg = N.GetForegroundWindow();
+        if (fg != IntPtr.Zero) {
+            uint fgPid; N.GetWindowThreadProcessId(fg, out fgPid);
+            bool fgIsApp = tvApps.Any(a => a.Running && a.Proc != null && a.Proc.Id == (int)fgPid);
+            tvAppUsedLast = PadFocus.UsedLast(fg == gameHwnd, fgIsApp, tvAppUsedLast);
+        }
     }
     void KeepTvApp(TvApp a, Screen tv) {
         var h = a.Find();

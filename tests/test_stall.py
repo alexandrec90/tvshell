@@ -11,6 +11,10 @@ event behind the ERROR came 44 s late, and said neither how long the step was he
 came after it. A step traced as held is now traced again when the thread moves on, with how
 long it was held, the full garbage collections meanwhile and the step that followed (codes 7
 to 9), and both lines carry the PC's free memory.
+
+On 2026-12-11 at 16:37 a 58 s hold named no hung window, and whether the thread was running,
+waiting on the disk for its own trimmed pages or given no CPU was a guess. The end line now
+says the page faults and CPU time the helper had while the step was held (code 10).
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ COVERS = (
     "Stall.Cli",
     "Stall.Moved",
     "Stall.TakeMoved",
+    "Stall.PageFaults",
+    "Stall.CpuMs",
     "mode:stall-watch",
 )
 
@@ -42,6 +48,7 @@ MESSAGES = {
     7: "a held step's end was not reported with how long it was held and what came next",
     8: "an end was reported for a step never reported held, twice, or while still in it",
     9: "the watchdog thread did not report a held step's end with the free memory",
+    10: "a held step's end did not say the page faults and CPU time the helper had meanwhile",
 }
 
 
