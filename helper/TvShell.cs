@@ -992,12 +992,52 @@ static class SteamMenu {
     static readonly System.Text.RegularExpressions.Regex TargetArg =
         new System.Text.RegularExpressions.Regex(@"(?:^|\s)-pid\s+(\d+)");
 
+    // Steam's menu is a view inside an overlay ("MainMenu_uid45" in the overlay Steam calls popup
+    // 45), and while that overlay stays shown only the view's line is written: on 2026-12-11 the
+    // game's overlay stayed shown from 16:39:36 to 16:51:30, Home over BackWhenTV at 16:40:10 wrote
+    // only "MainMenu_uid45 ... WasHidden 0", and the menu opened in the game behind BackWhenTV unseen.
+    static readonly System.Text.RegularExpressions.Regex ViewShown =
+        new System.Text.RegularExpressions.Regex(@"(?:MainMenu|QuickAccess)_uid(\d+)-'[^']*': WasHidden ([01])");
+    static readonly System.Text.RegularExpressions.Regex ViewCreated =
+        new System.Text.RegularExpressions.Regex(@"CreatingViewPopup \d+ name:(?:MainMenu|QuickAccess)_uid(\d+) browser:(\d+)");
+    static readonly System.Text.RegularExpressions.Regex OverlayCreated =
+        new System.Text.RegularExpressions.Regex(@"CreatingPopup name:gamepadoverlay_uid(\d+) browser:(\d+)");
+
+    // Pure: the overlay process each menu view's popup number belongs to, by the browser Steam
+    // created both in (`whole`, Steam's webhelper.txt from its start). Big Picture's own menu
+    // is in a browser no overlay has, so it is not in the map.
+    public static Dictionary<string, int> MenuOverlays(string whole) {
+        var byBrowser = new Dictionary<string, int>();
+        foreach (System.Text.RegularExpressions.Match m in OverlayCreated.Matches(whole ?? ""))
+            byBrowser[m.Groups[2].Value] = int.Parse(m.Groups[1].Value);
+        var map = new Dictionary<string, int>();
+        foreach (System.Text.RegularExpressions.Match m in ViewCreated.Matches(whole ?? "")) {
+            int overlay;
+            if (byBrowser.TryGetValue(m.Groups[2].Value, out overlay)) map[m.Groups[1].Value] = overlay;
+        }
+        return map;
+    }
+
     // Pure: the overlay process `text` (Steam's webhelper.txt written since the press) last
-    // showed, or 0 when its last overlay line hid one or there is none.
-    public static int ShownOverlay(string text) {
-        System.Text.RegularExpressions.Match last = null;
-        foreach (System.Text.RegularExpressions.Match m in Shown.Matches(text ?? "")) last = m;
-        return last != null && last.Groups[2].Value == "0" ? int.Parse(last.Groups[1].Value) : 0;
+    // showed, or 0 when its last overlay line hid one or there is none. A menu view's line counts
+    // for its overlay, found in `whole` (the log from Steam's start; `text` itself when null);
+    // a view of no overlay (Big Picture's own menu) says nothing.
+    public static int ShownOverlay(string text, string whole = null) {
+        text = text ?? "";
+        var lines = new List<Tuple<int, int, bool>>();   // position, overlay, shown
+        foreach (System.Text.RegularExpressions.Match m in Shown.Matches(text))
+            lines.Add(Tuple.Create(m.Index, int.Parse(m.Groups[1].Value), m.Groups[2].Value == "0"));
+        var views = ViewShown.Matches(text);
+        if (views.Count > 0) {
+            var map = MenuOverlays(whole ?? text);
+            foreach (System.Text.RegularExpressions.Match m in views) {
+                int overlay;
+                if (map.TryGetValue(m.Groups[1].Value, out overlay)) lines.Add(Tuple.Create(m.Index, overlay, m.Groups[2].Value == "0"));
+            }
+        }
+        if (lines.Count == 0) return 0;
+        var last = lines.OrderBy(l => l.Item1).Last();
+        return last.Item3 ? last.Item2 : 0;
     }
 
     // Pure: the app process a gameoverlayui command line draws over (`-pid <n>`), or 0.
@@ -1045,20 +1085,23 @@ static class SteamMenu {
     // Whether Steam's menu is open in app `app` now, by the last 256 KB of Steam's log (`log`, null
     // for Steam's own). On 2026-12-09 22:25 Ctrl+Alt+T moved the game to the desk with Steam's menu
     // open in it: the menu stayed on the TV, every press went to Kodi, and nothing could close it.
-    public static bool OpenFor(int app, string log = null) {
-        if (app <= 0) return false;
+    public static bool OpenFor(int app, string log = null) { return OpenOverlay(app, log) != 0; }
+
+    // The overlay of app `app` that Steam's log leaves shown (MenuOpen), or 0.
+    public static int OpenOverlay(int app, string log = null) {
+        if (app <= 0) return 0;
         log = log ?? SteamLog();
-        if (log == null) return false;
+        if (log == null) return 0;
         var mine = OverlaysOf(app);
-        if (mine.Length == 0) return false;
+        if (mine.Length == 0) return 0;
         string text;
         try {
             using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                 s.Seek(Math.Max(0, s.Length - 256 * 1024), SeekOrigin.Begin);
                 using (var r = new StreamReader(s)) text = r.ReadToEnd();
             }
-        } catch (Exception) { return false; }
-        return mine.Any(o => MenuOpen(text, o));
+        } catch (Exception) { return 0; }
+        return mine.FirstOrDefault(o => MenuOpen(text, o));
     }
 
     // `TvShell.exe steam-menu-open <file> <overlay pid>`: exits 1 when the file leaves that
@@ -1085,22 +1128,38 @@ static class SteamMenu {
     // `offTvApp`, the game's pid when the game is on the desk: Steam opened its menu there on
     // 2026-12-09 22:23:31 with Kodi focused on the TV, and the menu took no press. So that app's
     // window is focused wherever it is.
-    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false, int offTvApp = 0) {
+    // `game`, the game's pid: when Steam writes nothing within the two seconds but leaves its UI
+    // open in the game (OpenOverlay), the menu is there. On 2026-12-11 16:42 Home over YouTube
+    // wrote nothing at all ten times over, with Steam's UI open in the game behind it since 16:39:36.
+    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false, int offTvApp = 0, int game = 0) {
         if (log == null) log = SteamLog();
         if (from < 0) { try { from = new FileInfo(log).Length; } catch (Exception) { from = -1; } }
         if (log == null || from < 0) { Trace.Write("home", "left: Steam's webhelper.txt not found"); return "left: Steam's webhelper.txt not found"; }
         Func<string> work = () => {
             string said;
             try {
-                int overlay = 0;
+                int overlay = 0; bool wrote = false;
                 for (int i = 0; i < 20 && overlay == 0; i++) {
                     Thread.Sleep(100);
                     using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                         if (s.Length <= from) continue;
                         s.Seek(from, SeekOrigin.Begin);
-                        using (var r = new StreamReader(s)) overlay = ShownOverlay(r.ReadToEnd());
+                        string since, whole = null;
+                        using (var r = new StreamReader(s, System.Text.Encoding.UTF8, true, 4096, true)) since = r.ReadToEnd();
+                        // A menu view's overlay is named only where Steam created it, at its start.
+                        if (ViewShown.IsMatch(since)) {
+                            s.Seek(0, SeekOrigin.Begin);
+                            using (var r = new StreamReader(s)) whole = r.ReadToEnd();
+                        }
+                        overlay = ShownOverlay(since, whole);
+                        wrote = Shown.IsMatch(since) || ViewShown.IsMatch(since);
                     }
                 }
+                // Only when Steam wrote no overlay line at all: one that hid a menu (Home closing
+                // Kodi's) is an answer, and the game's left-open UI is not where that press went.
+                bool leftOpen = false;
+                if (overlay == 0 && !wrote && game > 0) { overlay = OpenOverlay(game, log); leftOpen = overlay != 0; }
+                if (leftOpen) Trace.Write("home", "Steam wrote nothing, but its UI is open in the game (overlay " + overlay + "): following that");
                 int app = 0;
                 if (overlay != 0) {
                     using (var q = new System.Management.ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + overlay))
@@ -1135,12 +1194,13 @@ static class SteamMenu {
     // that log ("-": Steam's) from that offset (-1: its end), waiting; prints what it did, exits 0;
     // 254 on bad arguments.
     public static int FollowCli(string[] args) {
-        if (args.Length != 7 && args.Length != 8) return 254;
+        if (args.Length < 7 || args.Length > 9) return 254;
         long from; int[] r;
         if (!long.TryParse(args[2], out from)) return 254;
         try { r = args.Skip(3).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
-        int offTv = args.Length == 8 ? r[4] : 0;
-        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true, offTv));
+        int offTv = args.Length >= 8 ? r[4] : 0;
+        int game = args.Length == 9 ? r[5] : 0;
+        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true, offTv, game));
         return 0;
     }
 
@@ -3787,8 +3847,10 @@ class Helper : Form {
             // Home going down: Steam opens its menu in the most recently started tile (SteamMenu).
             // Only with focus on the TV: with the desk focused Steam is not reading the controller.
             bool home = held.Split('+').Contains("Home");
-            if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv())
-                SteamMenu.Follow(tvBounds, offTvApp: gameScreen == "desk" && GameWindow() != IntPtr.Zero ? gamePid : 0);
+            if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv()) {
+                bool gameUp = GameWindow() != IntPtr.Zero;
+                SteamMenu.Follow(tvBounds, offTvApp: gameScreen == "desk" && gameUp ? gamePid : 0, game: gameUp ? gamePid : 0);
+            }
             homeHeld = home;
         }
         bool asKeys = PadToKeys(rep);
