@@ -95,7 +95,9 @@ def test_plan(exe, wanted, current, expected):
 
 
 @pytest.mark.ci_e2e
-@pytest.mark.parametrize("args", [["plan"], ["plan", "1280x768"], ["plan", "wide", "1024x768"], ["plan", "-", "wide"]])
+@pytest.mark.parametrize(
+    "args", [["plan"], ["plan", "1280x768"], ["plan", "wide", "1024x768"], ["plan", "-", "wide"]]
+)
 def test_plan_with_bad_arguments_is_an_error(exe, args):
     assert tv_mode(exe, *args).returncode == BAD
 
@@ -124,7 +126,15 @@ def test_place(exe, tv, others, expected):
 
 
 @pytest.mark.ci_e2e
-@pytest.mark.parametrize("args", [["place", "1280x768"], ["place", "wide", "0,0,1,1"], ["place", "1280x768", "0,0,1"], ["place", "1280x768", "a,0,1,1"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["place", "1280x768"],
+        ["place", "wide", "0,0,1,1"],
+        ["place", "1280x768", "0,0,1"],
+        ["place", "1280x768", "a,0,1,1"],
+    ],
+)
 def test_place_with_bad_arguments_is_an_error(exe, args):
     assert tv_mode(exe, *args).returncode == BAD
 
@@ -207,7 +217,9 @@ def test_this_pcs_tv_is_at_the_mode_tv_cfg_wants():
     """This PC's real TV, read (never changed) by the installed helper."""
     done = tv_mode(installed(), "check")
     assert "wanted -" not in done.stdout, f"tv.cfg in {INSTALL_DIR} names no mode=: {done.stdout}"
-    assert done.returncode == RIGHT, f"the installed helper answered {done.returncode}: {done.stdout}"
+    assert done.returncode == RIGHT, (
+        f"the installed helper answered {done.returncode}: {done.stdout}"
+    )
 
 
 @pytest.mark.local
