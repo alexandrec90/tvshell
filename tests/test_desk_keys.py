@@ -102,7 +102,12 @@ def test_desk_return(exe, window, tv, expected):
 
 @pytest.mark.parametrize(
     "args",
-    [[], ["0", "0", "10", "10", "0", "0", "10"], ["x", "0", "10", "10", *TV], ["0", "0", "-1", "10", *TV]],
+    [
+        [],
+        ["0", "0", "10", "10", "0", "0", "10"],
+        ["x", "0", "10", "10", *TV],
+        ["0", "0", "-1", "10", *TV],
+    ],
 )
 def test_desk_return_bad_arguments_are_an_error(exe, args):
     assert may_return(exe, *args) == 254
