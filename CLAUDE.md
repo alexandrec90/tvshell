@@ -121,7 +121,12 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   screen with nothing reaching it. So after Home the helper watches Steam's
   `logs/webhelper.txt` for `gamepadoverlay_uid<overlay pid>-'SP Overlay': WasHidden 0`, takes
   the app that overlay serves from its `-pid` argument, and focuses that app's window on the TV
-  (`SteamMenu.Follow`).
+  (`SteamMenu.Follow`). While an overlay stays shown, Steam writes only its menu view's line,
+  `MainMenu_uid<popup>` (or `QuickAccess_`), and the overlay that view belongs to is found by the
+  `browser:` both were created in (`SteamMenu.MenuOverlays`): on 2026-12-11 the game's overlay stayed
+  shown for twelve minutes after BackWhenTV was picked in its menu, and Home over BackWhenTV opened
+  the menu in the game behind it, unseen. When Home writes nothing at all and Steam's UI is left
+  open in the game (YouTube over the game, the same day), the game is focused: the menu is there.
 - **Steam's menu open in the game reaches the game wherever it is.** Ctrl+Alt+T (or the tray)
   moves the game between the TV and the desk, and the owner uses it. Moved to the desk with
   Steam's menu open in it, the menu stayed on the TV while every press went to Kodi: nothing on
