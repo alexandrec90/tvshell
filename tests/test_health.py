@@ -231,12 +231,15 @@ def test_window_start_cuts_at_the_installed_build(tmp_path):
     assert health.window_start(T, exe) == T - health.WINDOW
 
 
-def make_check(tmp_path, log: str = "", crashes=(), helpers=(1,), kodi_log: str = ""):
+def make_check(
+    tmp_path, log: str = "", crashes=(), helpers=(1,), kodi_log: str = "", kodi_old: str = ""
+):
     log_dir, kodi_dir = tmp_path / "TvShell", tmp_path / "Kodi"
     log_dir.mkdir()
     kodi_dir.mkdir()
     (log_dir / "tvshell.log").write_text(log)
-    (kodi_dir / "kodi.log").write_text(kodi_log)
+    (kodi_dir / "kodi.log").write_text(kodi_log, encoding="utf-8")
+    (kodi_dir / "kodi.old.log").write_text(kodi_old, encoding="utf-8")
     return health.check(
         now=T,
         places=health.Places(log_dir, kodi_dir, tmp_path / "none.exe"),
@@ -329,6 +332,40 @@ def test_check_notes_a_kodi_crash_playing_video_behind_the_game(tmp_path):
     assert note.kind == "crash-covered"
     assert note.summary.startswith("kodi.exe crashed playing video it could not show")
     assert note.evidence[-1].endswith("OutputPicture - timeout waiting for buffer")
+
+
+LATE_COVERED = (
+    "2026-11-21 11:35:39.690 T:3 warning <general>: CVideoPlayerVideo::OutputPicture"
+    " - timeout waiting for buffer\n"
+    "2026-11-21 11:35:39.982 T:3 info <general>: CDVDVideoCodecFFmpeg::CDropControl: lost diff\n"
+    "2026-11-21 11:35:50.529 T:3 warning <general>: CVideoPlayerVideo::OutputPicture"
+    " - timeout waiting for buffer\n"
+)
+RESTARTED = (
+    "\N{ZERO WIDTH NO-BREAK SPACE}2026-11-21 11:35:56.901 T:9 info <general>: ------------\n"
+    "2026-11-21 11:35:56.902 T:9 info <general>: Starting Kodi (21.3 (21.3.0)).\n"
+)
+
+
+def test_check_notes_a_covered_crash_whose_last_line_came_after_the_event(tmp_path):
+    # 2026-12-11 12:18: Windows logged the crash at 12:18:42, Kodi's last line (stuck on the
+    # covered frame) came at 12:18:48.5, and the 5 s cut ended the evidence on "lost diff":
+    # the covered crash the owner accepts went red. The restarted Kodi's new log is not its.
+    crash = health.Crash(T, "kodi.exe", "VCRUNTIME140.dll", "0xc0000005", "Windows Application log")
+    report = make_check(tmp_path, crashes=[crash], kodi_log=RESTARTED, kodi_old=LATE_COVERED)
+    assert report.findings == []
+    (note,) = report.notes
+    assert note.kind == "crash-covered"
+    assert note.evidence[-1] == LATE_COVERED.splitlines()[-1]
+
+
+def test_kodi_context_skips_a_log_that_began_after_the_crash(tmp_path):
+    old, new = tmp_path / "kodi.old.log", tmp_path / "kodi.log"
+    old.write_text(LATE_COVERED)
+    new.write_text(RESTARTED, encoding="utf-8")
+    assert health.kodi_context(T, [new, old]) == LATE_COVERED.splitlines()
+    # a log that began before the crash is the crashed run's, its first line included
+    assert health.kodi_context(at(15), [new])[0].startswith("2026-11-21 11:35:56.901")
 
 
 def test_check_still_finds_a_kodi_crash_while_it_runs(tmp_path):
