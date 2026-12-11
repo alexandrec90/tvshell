@@ -86,6 +86,11 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   that. With the game busy, Windows then gave it no CPU for seconds: on 2026-12-10 every
   thread in it froze for 5 to 49 s, in whatever step it was in, and the controller did
   nothing on the TV. A stall that names a different step each time is that, not one slow call.
+- **Windows cannot trim the helper's memory** (`WorkingSetFloor`, a hard 96 MB minimum
+  working set). On 2026-12-11, at normal priority, the game loading took the PC to 1.3 GB
+  free, Windows trimmed the helper to 17 MB, and both its threads froze up to 58 s on the
+  disk. A stall's end line now says the page faults and CPU time the helper had meanwhile:
+  many faults and little CPU is paging, no faults and no CPU is starvation.
 
 - **A launcher must be the parent of what it starts.** Steam's controller translation
   (Steam Input) follows the process tree of the tile it launched, so the game goes
@@ -222,7 +227,8 @@ overwrites it.
 (`pad`, Home included), every press with what the helper decided and why (`press`, never
 silent), every focus change with how late its event came (`focus`), what the TV shows
 (`tv`: focus, the window on top, whether the picture is black, every window over the TV
-front first), and UDP endpoint owners (`udp`). Presses and TV changes save a half-size
+front first), UDP endpoint owners (`udp`), and the keys Steam Input injects while the TV has
+focus (`key`: a press with no key after it never reached the app). Presses and TV changes save a half-size
 screenshot to `tv-shots/` (the newest 1500), and the trace line names the file. Look at
 the screenshots: Steam's menu is drawn inside the window under it, so window data says
 Kodi is on top while the TV shows Steam's menu. **Diagnose from the trace and the

@@ -9,6 +9,7 @@ Window handles are plain numbers; 0 is no window.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -223,6 +224,21 @@ def test_pad_target_usage(exe, args):
 )
 def test_which_was_used_last(exe, is_game, is_app, before, expected, why):
     assert run(exe, "pad-used-last", is_game, is_app, before) == expected, why
+
+
+def test_a_tv_app_focused_before_it_counts_as_running_is_used_last():
+    # Regression, mark 20261211-164039: the BackWhenTV app's window took focus as it opened,
+    # before the tick counted the app as running, so the focus hook read "not a TV app" and
+    # nothing moved focus again. The app was used for 40 s with "TV app used last" false, a desk
+    # window took focus, and the next press handed the TV to the game instead of the app. The
+    # tick reads focus again, so an app holding focus is used last however its window opened.
+    source = (Path(__file__).resolve().parents[1] / "helper" / "TvShell.cs").read_text(
+        encoding="utf-8"
+    )
+    start = source.index("void KeepTvApps(Screen tv) {")
+    body = source[start : source.index("void KeepTvApp(TvApp a, Screen tv) {", start)]
+    assert "N.GetForegroundWindow()" in body
+    assert "tvAppUsedLast = PadFocus.UsedLast(" in body
 
 
 @pytest.mark.parametrize("args", [(), ("1", "0"), ("1", "0", "2")])
