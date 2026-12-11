@@ -581,11 +581,35 @@ def test_mark_finding_lists_open_marks_newest_first(tmp_path):
     (tmp_path / "marks" / "not-a-mark").mkdir()
     found = health.mark_finding(tmp_path / "marks", T)
     assert found is not None
-    assert found.id == "health::mark::helper/marks"
+    assert found.id == f"health::mark::helper/marks/{older.name}"
     assert found.when == at(-60).strftime(health.STAMP)
     assert str(newer) in found.summary and "2 problem(s)" in found.summary
     assert found.evidence[0].startswith(str(newer)) and "(tray)" in found.evidence[0]
     assert found.evidence[1].startswith(str(older))
+
+
+def test_a_new_mark_after_a_resolved_one_is_a_new_problem_not_the_same_one(tmp_path):
+    # Regression (2026-12-11, devkit ledger 9b7c0a3c): every mark shared one id, so devkit's
+    # fix pass counted the fixer that resolved the 14:14 mark against the 16:40 and 16:42 ones
+    # and escalated them as "2 fixer session(s) left it red and unchanged".
+    first = make_mark(tmp_path, at(-7200))
+    before = health.mark_finding(tmp_path / "marks", T)
+    (first / health.RESOLVED).write_text("fixed in #103")
+    make_mark(tmp_path, at(-120))
+    after = health.mark_finding(tmp_path / "marks", T)
+    assert before is not None and after is not None
+    assert before.id != after.id
+
+
+def test_a_mark_left_open_keeps_its_id_when_a_newer_one_comes(tmp_path):
+    # The id moves only when its mark is resolved: a fixer that leaves the oldest open still
+    # reads to the pass as the same problem, so the escalation still holds where it should.
+    make_mark(tmp_path, at(-7200))
+    before = health.mark_finding(tmp_path / "marks", T)
+    make_mark(tmp_path, at(-120))
+    after = health.mark_finding(tmp_path / "marks", T)
+    assert before is not None and after is not None
+    assert before.id == after.id
 
 
 def test_mark_finding_none_when_every_mark_is_resolved_or_there_are_none(tmp_path):

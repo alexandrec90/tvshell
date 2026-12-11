@@ -250,8 +250,10 @@ two marks unfixed for 15 minutes on 2026-12-11, behind the pass's own harness wo
 wants a mark fixed now. Only when that session cannot start does the mark fall back to devkit's
 half-hourly fire (`e2e-pass.py run --due`), whose health check goes red on the ERROR. **A mark stays red
 until a fixer resolves it**: the health check reports every mark of the last 24 hours with
-no `marks/<time>/resolved.txt` as one `health::mark::helper/marks` finding, whatever was
-deployed since (a deploy once cut a pending mark out of the window and no fixer went). A
+no `marks/<time>/resolved.txt` as one `health::mark::helper/marks/<oldest open time>` finding,
+whatever was deployed since (a deploy once cut a pending mark out of the window and no fixer
+went). The id names a mark, not the class: devkit counts fixers per id, and one id for every
+mark read each resolved mark's fixer as one that left the next mark red (`mark_finding`). A
 fixer sent at it writes `resolved.txt` in each mark's folder it dealt with, saying what it
 found and what it changed.
 

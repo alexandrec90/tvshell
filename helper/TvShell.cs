@@ -2198,12 +2198,19 @@ static class MarkFix {
         return string.IsNullOrEmpty(root) ? null : Path.Combine(root, Project);
     }
 
+    // The command that gives the session's bare `claude --worktree` tree its .venv: devkit's own
+    // (`project_env.SYNC_COMMAND`). The toolchain is in pyproject's `dev` extra, which a bare
+    // `uv sync` leaves out: the 16:42 mark's session ran that, found no pytest, and spent two
+    // turns finding the flags (devkit ledger ad134cbd, 2026-12-11).
+    public const string Provision = "uv sync --all-extras --all-groups";
+
     // Pure: the opening prompt, one line. Its first sentence is the one devkit's fix pass opens a
     // fixer with, which is what exempts a fixer from session-scope.md (tests, provisioning).
     public static string Prompt(string markDir) {
         return "You are a fixer session, dispatched by the fix pass: TvShell started you the moment the owner marked a problem on the TV, "
             + "so the fix is wanted now. Read .claude/fixer.md first, then CLAUDE.md's 'Logging and the runtime health check'. "
             + "The mark is " + markDir + ": its why.txt, screenshots, trace.log, tvshell.log and kodi.log. "
+            + "The worktree arrives with no .venv: provision it first with " + Provision + ". "
             + "Diagnose from the trace and the screenshots, write the regression test first, fix the helper, deploy it "
             + "(python -m tvshell.deploy --no-drill, someone is using the TV) and land it with /land. "
             + "Then write resolved.txt in the mark's folder saying what you found and what you changed, "
