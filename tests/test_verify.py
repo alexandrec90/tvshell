@@ -20,36 +20,20 @@ EXE = Path("C:/install/TvShell.exe")
 NOW = dt.datetime(2026, 11, 23, 9, 0, 0)
 
 
-MODE_RIGHT = (0, r"tv \\.\DISPLAY1 1280x768 wanted 1280x768")
-
-
 class FakeExe:
-    """Answers `desk-primary check` from `layouts` in turn (the last one repeats),
-    `desk-primary drill` with `drill`, `tv-mode check` with `mode` and `tv-mode drill` with
-    `mode_drill`; records every argv."""
+    """Answers `desk-primary check` from `layouts` in turn (the last one repeats) and
+    `desk-primary drill` with `drill`; records every argv."""
 
-    def __init__(
-        self,
-        layouts,
-        check_code=0,
-        drill=(0, "the helper made the desk primary again"),
-        mode=MODE_RIGHT,
-        mode_drill=(0, "the helper put the TV back to 1280x768 after 1.0 s"),
-    ):
+    def __init__(self, layouts, check_code=0, drill=(0, "the helper made the desk primary again")):
         self.layouts = list(layouts)
         self.check_code = check_code
-        self.answers: dict[tuple[str, ...], tuple[int, str]] = {
-            ("desk-primary", "drill"): drill,
-            ("tv-mode", "check"): mode,
-            ("tv-mode", "drill"): mode_drill,
-        }
+        self.drill = drill
         self.ran: list[list[str]] = []
 
     def __call__(self, argv):
         self.ran.append(list(argv)[1:])
-        answer = self.answers.get(tuple(list(argv)[1:]))
-        if answer is not None:
-            return subprocess.CompletedProcess(argv, answer[0], stdout=answer[1] + "\n")
+        if list(argv)[1:] == ["desk-primary", "drill"]:
+            return subprocess.CompletedProcess(argv, self.drill[0], stdout=self.drill[1] + "\n")
         layout = self.layouts.pop(0) if len(self.layouts) > 1 else self.layouts[0]
         return subprocess.CompletedProcess(argv, self.check_code, stdout=layout + "\n")
 
@@ -207,92 +191,22 @@ def test_log_since_reads_the_helpers_own_log(monkeypatch, tmp_path):
 
 def test_run_does_every_check_in_order():
     checks = run(FakeExe([GOOD]))
-    assert [c.name for c in checks] == [
-        "helper",
-        "displays",
-        "resolution",
-        "drill",
-        "resolution drill",
-        "startup",
-        "errors",
-    ]
+    assert [c.name for c in checks] == ["helper", "displays", "drill", "startup", "errors"]
     assert all(c.ok for c in checks)
 
 
 def test_run_without_the_drill_changes_nothing_on_the_pc():
     exe = FakeExe([GOOD])
     checks = run(exe, drill=False)
-    assert [c.name for c in checks] == ["helper", "displays", "resolution", "startup", "errors"]
-    assert exe.ran == [["desk-primary", "check"], ["tv-mode", "check"]]
+    assert [c.name for c in checks] == ["helper", "displays", "startup", "errors"]
+    assert exe.ran == [["desk-primary", "check"]]
 
 
 def test_run_does_not_drill_without_a_helper_to_undo_it():
     exe = FakeExe([GOOD])
     checks = run(exe, helpers=())
-    assert [c.name for c in checks] == ["helper", "displays", "resolution", "startup", "errors"]
+    assert [c.name for c in checks] == ["helper", "displays", "startup", "errors"]
     assert ["desk-primary", "drill"] not in exe.ran
-    assert ["tv-mode", "drill"] not in exe.ran
-
-
-def test_resolution_check_passes_at_the_wanted_mode():
-    exe = FakeExe([GOOD])
-    check = verify.resolution_check(EXE, exe)
-    assert check == verify.Check("resolution", True, MODE_RIGHT[1])
-    assert exe.ran == [["tv-mode", "check"]]
-
-
-def test_resolution_check_fails_at_another_mode():
-    # regression: a new monitor layout left the plasma at 1024x768, right side off the screen,
-    # and every check passed
-    wrong = (verify.MODE_WRONG, r"tv \\.\DISPLAY1 1024x768 wanted 1280x768")
-    check = verify.resolution_check(EXE, FakeExe([GOOD], mode=wrong))
-    assert not check.ok
-    assert "not at the mode tv.cfg wants" in check.detail and "1024x768" in check.detail
-
-
-def test_resolution_check_fails_when_a_mode_is_wanted_and_no_tv_is_found():
-    check = verify.resolution_check(
-        EXE, FakeExe([GOOD], mode=(verify.MODE_NO_TV, "tv - wanted 1280x768"))
-    )
-    assert not check.ok and "no TV is found" in check.detail
-
-
-def test_resolution_check_fails_on_an_answer_it_does_not_know():
-    # an installed helper too old to know the mode
-    check = verify.resolution_check(EXE, FakeExe([GOOD], mode=(253, "")))
-    assert not check.ok and "253" in check.detail
-
-
-def test_resolution_drill_passes_when_the_helper_puts_the_mode_back():
-    exe = FakeExe([GOOD, GOOD])
-    check = verify.resolution_drill_check(EXE, exe, no_sleep)
-    assert check.ok and "1280x768" in check.detail
-    assert exe.ran == [["desk-primary", "check"], ["tv-mode", "drill"], ["desk-primary", "check"]]
-
-
-def test_resolution_drill_fails_when_the_helper_did_not_put_it_back():
-    exe = FakeExe([GOOD, GOOD], mode_drill=(1, "the helper did not put the TV back"))
-    check = verify.resolution_drill_check(EXE, exe, no_sleep)
-    assert not check.ok and "drill answered 1" in check.detail
-
-
-def test_resolution_drill_fails_when_the_displays_come_back_different():
-    check = verify.resolution_drill_check(EXE, FakeExe([GOOD, SMALLER_TV]), no_sleep)
-    assert not check.ok and "did not come back as they were" in check.detail
-
-
-def test_resolution_drill_with_nothing_to_drill_is_not_a_failure():
-    exe = FakeExe([GOOD], mode_drill=(verify.MODE_DRILL_NOTHING, "tv.cfg wants no mode"))
-    check = verify.resolution_drill_check(EXE, exe, no_sleep)
-    assert check.ok and "nothing to drill" in check.detail
-
-
-def test_run_does_not_drill_a_tv_at_the_wrong_mode():
-    wrong = (verify.MODE_WRONG, r"tv \\.\DISPLAY1 1024x768 wanted 1280x768")
-    exe = FakeExe([GOOD], mode=wrong)
-    checks = run(exe)
-    assert [c.name for c in checks if not c.ok] == ["resolution"]
-    assert ["tv-mode", "drill"] not in exe.ran
 
 
 def test_run_fails_without_the_startup_entry():

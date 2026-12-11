@@ -6,17 +6,12 @@ check reads live state and is one line of the answer:
 - ``helper``: a tray helper is running.
 - ``displays``: the desk is the primary display, not the TV (``TvShell.exe desk-primary
   check``, read-only).
-- ``resolution``: the TV is at the mode ``tv.cfg`` wants (``mode=``), when it wants one
-  (``TvShell.exe tv-mode check``, read-only).
 - ``startup``: Windows starts the installed helper at sign-in (``tvshell.startup``);
   without it a reboot leaves the TV with no helper.
 - ``errors``: the helper has logged no ERROR since it started.
 - ``drill`` (with ``--drill``; the deploy runs it): the fault for real. The TV is made
   the primary display, as a bad boot leaves it, and the running helper must put the desk
   back within 15 seconds, leaving the displays exactly as they were. Both screens flicker.
-- ``resolution drill`` (with ``--drill``): the TV is put in another mode, as a new monitor
-  layout left it on 2026-12-10, and the running helper must put back the wanted one within
-  15 seconds, leaving the displays as they were. The TV flickers.
 
 The evidence is in ``logs/verify.json``, written on a pass too.
 
@@ -48,11 +43,6 @@ TV_IS_PRIMARY = 3
 DRILL_PASSED = 0
 # The drill found nothing to drill: tv.cfg names no TV among exactly two displays.
 DRILL_NO_TV = 4
-# `TvShell.exe tv-mode ...` exit codes (TvMode.Cli in helper/TvShell.cs).
-MODE_RIGHT = 0  # the TV is at the wanted mode, or tv.cfg wants none
-MODE_WRONG = 3
-MODE_NO_TV = 4
-MODE_DRILL_NOTHING = 4  # tv.cfg wants no mode, no TV, or the TV lists no other mode
 
 HELPER_WAIT = 10  # seconds for a helper the deploy has just started to appear
 SETTLE = 2  # seconds for Windows to finish a display change before it is read back
@@ -101,44 +91,6 @@ def displays_check(exe: Path, run: Run = run_exe) -> Check:
     return Check(
         "displays", False, f"desk-primary check answered {done.returncode}: {layout}".rstrip(": ")
     )
-
-
-def resolution_check(exe: Path, run: Run = run_exe) -> Check:
-    """The TV is at the mode tv.cfg wants, when it wants one. Read-only."""
-    done = run([str(exe), "tv-mode", "check"])
-    said = done.stdout.strip()
-    if done.returncode == MODE_RIGHT:
-        return Check("resolution", True, said)
-    if done.returncode == MODE_WRONG:
-        return Check("resolution", False, f"the TV is not at the mode tv.cfg wants: {said}")
-    if done.returncode == MODE_NO_TV:
-        return Check("resolution", False, f"tv.cfg wants a mode but no TV is found: {said}")
-    return Check(
-        "resolution", False, f"tv-mode check answered {done.returncode}: {said}".rstrip(": ")
-    )
-
-
-def resolution_drill_check(
-    exe: Path,
-    run: Run = run_exe,
-    sleep: Callable[[float], None] = time.sleep,
-) -> Check:
-    """Put the TV in another mode for real; the running helper must put the wanted one back."""
-    name = "resolution drill"
-    before = run([str(exe), "desk-primary", "check"]).stdout.strip()
-    done = run([str(exe), "tv-mode", "drill"])
-    said = done.stdout.strip()
-    if done.returncode == MODE_DRILL_NOTHING:
-        return Check(name, True, f"nothing to drill ({said})")
-    sleep(SETTLE)
-    after = run([str(exe), "desk-primary", "check"]).stdout.strip()
-    if done.returncode != DRILL_PASSED:
-        return Check(name, False, f"drill answered {done.returncode}: {said}; now {after}")
-    if after != before:
-        return Check(
-            name, False, f"the displays did not come back as they were: {before} -> {after}"
-        )
-    return Check(name, True, f"{said}; displays as before: {after}")
 
 
 def errors_check(entries: Sequence[health.Entry]) -> Check:
@@ -207,15 +159,10 @@ def run(
     pc = pc or Pc()
     exe = install_dir / "TvShell.exe"
     since = since or health.window_start(_dt.datetime.now(), exe)
-    checks = [
-        helper_check(pc.helpers, sleep=pc.sleep),
-        displays_check(exe, pc.runner),
-        resolution_check(exe, pc.runner),
-    ]
+    checks = [helper_check(pc.helpers, sleep=pc.sleep), displays_check(exe, pc.runner)]
     # Only with a helper to do the undoing, and from a layout that is right to begin with.
     if drill and all(c.ok for c in checks):
         checks.append(drill_check(exe, pc.runner, pc.sleep))
-        checks.append(resolution_drill_check(exe, pc.runner, pc.sleep))
     # After the drill's condition: a missing startup entry is no reason to skip the drill.
     checks.append(startup_check(exe, pc.registry))
     # Last, so an ERROR the drill provoked is counted.

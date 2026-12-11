@@ -190,17 +190,10 @@ static class TvDisplay {
             var line = raw.Trim();
             int eq = line.IndexOf('=');
             if (line.StartsWith("#") || eq <= 0) continue;
-            var key = line.Substring(0, eq).Trim().ToLowerInvariant();
-            var value = line.Substring(eq + 1).Trim();
-            if (key == "monitor")
-                Wanted = value.Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
-            if (key == "mode") {
-                TvMode.Wanted = TvMode.Parse(value);
-                if (TvMode.Wanted.IsEmpty) Cfg.Error("tv.cfg: mode=" + value + " is not WIDTHxHEIGHT (1280x768): the TV's resolution is left as Windows sets it");
-            }
+            if (line.Substring(0, eq).Trim().ToLowerInvariant() == "monitor")
+                Wanted = line.Substring(eq + 1).Split(',').Select(s => s.Trim()).Where(s => s.Length > 0).ToArray();
         }
-        Cfg.Log("tv.cfg: TV monitor " + (Wanted.Length > 0 ? string.Join(",", Wanted) : "(none set)")
-            + (TvMode.Wanted.IsEmpty ? "" : ", mode " + TvMode.Text(TvMode.Wanted)));
+        Cfg.Log("tv.cfg: TV monitor " + (Wanted.Length > 0 ? string.Join(",", Wanted) : "(none set)"));
     }
 
     // Pure choice: the index of the TV among displays (ids[i] = monitor interface path, primary[i]),
@@ -351,243 +344,6 @@ static class DeskArea {
     }
 }
 
-// The TV's resolution, when tv.cfg says one (`mode=1280x768`). Windows keeps one layout per set
-// of monitors, and a new set starts from a mode Windows picks: on 2026-12-10 a second desk
-// monitor made a new set, and the plasma came up at 1024x768, which it shows with the right side
-// off the screen; every layout before had it at 1280x768. Nothing in the helper's own view was
-// wrong (every window fitted the 1024x768 it was given), so only a mode named in tv.cfg can say
-// the TV is in the wrong one. Without `mode=` the helper never changes the TV's resolution.
-static class TvMode {
-    public static Size Wanted = Size.Empty;
-    static readonly List<DateTime> changed = new List<DateTime>();
-    static bool gaveUp;
-    const int MaxChanges = 3;           // within WindowMinutes; more than that and something else
-    const int WindowMinutes = 10;       // is setting it back, which the helper does not fight
-
-    // Pure: "1280x768" (spaces and case aside) as a size, or Size.Empty when it is not one.
-    public static Size Parse(string s) {
-        var parts = (s ?? "").Trim().ToLowerInvariant().Split('x');
-        int w, h;
-        if (parts.Length != 2 || !int.TryParse(parts[0].Trim(), out w) || !int.TryParse(parts[1].Trim(), out h)) return Size.Empty;
-        return w > 0 && h > 0 && w <= 16384 && h <= 16384 ? new Size(w, h) : Size.Empty;
-    }
-    public static string Text(Size s) { return s.Width + "x" + s.Height; }
-
-    // Pure: whether the TV, now at `current`, has to change to `wanted` (empty: nothing wanted).
-    public static bool Plan(Size current, Size wanted) {
-        return !wanted.IsEmpty && !current.IsEmpty && current != wanted;
-    }
-
-    // Pure: where the TV's top-left goes at its new size. A TV whose right edge meets another
-    // display's left edge (the TV left of the desk) keeps that edge, so it neither overlaps the
-    // desk nor leaves a gap; any other TV keeps its top-left corner.
-    public static Point Place(Rectangle tv, Rectangle[] others, Size wanted) {
-        bool leftOfAnother = others.Any(o => o.X == tv.Right && o.Y < tv.Bottom && tv.Y < o.Bottom);
-        return new Point(leftOfAnother ? tv.Right - wanted.Width : tv.X, tv.Y);
-    }
-
-    // Puts the TV in the wanted mode when Plan says so. 0: nothing to do, 2: changed, 1: could not.
-    public static int Ensure(Screen tv) {
-        if (tv == null || Wanted.IsEmpty) { gaveUp = false; return 0; }
-        // Asked of Windows afresh: Screen's list lags a change until its message is handled, and
-        // a tick reading it then would set the mode again.
-        var now = SizeNow(tv.DeviceName);
-        if (!Plan(now.IsEmpty ? tv.Bounds.Size : now, Wanted)) { gaveUp = false; return 0; }
-        changed.RemoveAll(t => (DateTime.Now - t).TotalMinutes > WindowMinutes);
-        if (changed.Count >= MaxChanges) {
-            if (!gaveUp) Cfg.Error("the TV is at " + Text(tv.Bounds.Size) + " again after the helper set it to " + Text(Wanted) + " " + MaxChanges + " times in " + WindowMinutes + " minutes; something else keeps setting it back, so its resolution is left alone: " + TvDisplay.List());
-            gaveUp = true;
-            return 1;
-        }
-        changed.Add(DateTime.Now);
-        var others = Screen.AllScreens.Where(s => s.DeviceName != tv.DeviceName).Select(s => s.Bounds).ToArray();
-        var at = Place(tv.Bounds, others, Wanted);
-        Cfg.Warn("the TV is at " + Text(tv.Bounds.Size) + ", tv.cfg wants " + Text(Wanted) + " -> setting it, at " + at.X + "," + at.Y);
-        string problem = Apply(tv.DeviceName, at);
-        if (problem != null) { Cfg.Error("could not set the TV to " + Text(Wanted) + ": " + problem); return 1; }
-        Cfg.Log("the TV is at " + Text(Wanted) + ", at " + at.X + "," + at.Y);
-        return 2;
-    }
-
-    // Two ways, the first that leaves the TV at the wanted size. SetDisplayConfig first, since
-    // ChangeDisplaySettingsEx refuses any change naming the TV while Windows has it in a mode that
-    // is not in its mode list (852x480, DeskPrimary). The TV's path is told to let Windows pick
-    // the signal timing for the new desktop size, or the GPU would scale 1280 pixels into the old
-    // 1024-wide signal. ChangeDisplaySettingsEx second: it is what set the plasma right by hand on
-    // 2026-12-10. Each is read back. null when the TV is at the wanted size.
-    static string Apply(string gdiName, Point at) {
-        string first = ViaDisplayConfig(gdiName, at);
-        if (first == null && SizeNow(gdiName) == Wanted) return null;
-        string second = ViaDisplaySettings(gdiName, at);
-        var now = SizeNow(gdiName);
-        if (second == null && now == Wanted) return null;
-        return "SetDisplayConfig: " + (first ?? "accepted, but the TV is not at that size")
-            + "; ChangeDisplaySettingsEx: " + (second ?? "accepted, but the TV is not at that size")
-            + "; the TV is at " + Text(now);
-    }
-
-    // The TV's size as Windows' display configuration holds it now, or Size.Empty.
-    static Size SizeNow(string gdiName) {
-        uint np, nm; byte[] paths, modes;
-        if (DeskPrimary.Query(out np, out paths, out nm, out modes) != null) return Size.Empty;
-        int src = DeskPrimary.SourceMode(modes, nm, gdiName);
-        return src < 0 ? Size.Empty : new Size((int)BitConverter.ToUInt32(modes, src + 16), (int)BitConverter.ToUInt32(modes, src + 20));
-    }
-
-    // DISPLAYCONFIG_PATH_INFO is 72 bytes: the source's mode index at 12, the target's at 32
-    // (0xFFFFFFFF: none, Windows picks one). A source mode: width 16, height 20, x 28, y 32.
-    static string ViaDisplayConfig(string gdiName, Point at) {
-        uint np, nm; byte[] paths, modes;
-        string problem = DeskPrimary.Query(out np, out paths, out nm, out modes);
-        if (problem != null) return problem;
-        int src = DeskPrimary.SourceMode(modes, nm, gdiName);
-        if (src < 0) return "the display configuration does not list " + gdiName;
-        uint srcIndex = (uint)(src / DeskPrimary.ModeSize);
-        bool found = false;
-        for (int i = 0; i < np; i++) {
-            int p = i * DeskPrimary.PathSize;
-            if (BitConverter.ToUInt32(paths, p + 12) != srcIndex) continue;
-            BitConverter.GetBytes(0xFFFFFFFFu).CopyTo(paths, p + 32);
-            found = true;
-        }
-        if (!found) return "no display path shows " + gdiName;
-        BitConverter.GetBytes((uint)Wanted.Width).CopyTo(modes, src + 16);
-        BitConverter.GetBytes((uint)Wanted.Height).CopyTo(modes, src + 20);
-        BitConverter.GetBytes(at.X).CopyTo(modes, src + 28);
-        BitConverter.GetBytes(at.Y).CopyTo(modes, src + 32);
-        const uint UseSupplied = 0x20, ApplyNow = 0x80, SaveToDatabase = 0x200, AllowChanges = 0x400;
-        int r = N.SetDisplayConfig(np, paths, nm, modes, UseSupplied | ApplyNow | SaveToDatabase | AllowChanges);
-        return r == 0 ? null : "answered " + r + " (0 is success)";
-    }
-
-    // The TV's own mode list, at the wanted size: the refresh rate it has now if listed, else 60 Hz,
-    // else the first. Stored in the registry (CDS_UPDATEREGISTRY), so the layout keeps it.
-    static string ViaDisplaySettings(string gdiName, Point at) {
-        var cur = new N.DEVMODE(); cur.Size = (short)Marshal.SizeOf(typeof(N.DEVMODE));
-        N.EnumDisplaySettings(gdiName, -1 /*ENUM_CURRENT_SETTINGS*/, ref cur);
-        N.DEVMODE? pick = null;
-        for (int i = 0; ; i++) {
-            var m = new N.DEVMODE(); m.Size = (short)Marshal.SizeOf(typeof(N.DEVMODE));
-            if (!N.EnumDisplaySettings(gdiName, i, ref m)) break;
-            if (m.PelsWidth != Wanted.Width || m.PelsHeight != Wanted.Height) continue;
-            if (pick == null || m.DisplayFrequency == cur.DisplayFrequency
-                || (m.DisplayFrequency == 60 && pick.Value.DisplayFrequency != cur.DisplayFrequency)) pick = m;
-        }
-        if (pick == null) return "the TV lists no " + Text(Wanted) + " mode";
-        var dm = pick.Value;
-        dm.PositionX = at.X; dm.PositionY = at.Y;
-        dm.Fields = 0x00080000 | 0x00100000 | 0x00000020 | 0x00400000;   // width, height, position, frequency
-        int r = N.ChangeDisplaySettingsEx(gdiName, ref dm, IntPtr.Zero, 0x1 /*CDS_UPDATEREGISTRY*/, IntPtr.Zero);
-        return r == 0 ? null : "answered " + r + " (0 is success)";
-    }
-
-    // Pure: the size the drill puts the TV in: 1024x768, the mode Windows chose on 2026-12-10, when
-    // the TV lists it and it is not the wanted one; else the first listed size that is not wanted;
-    // else Size.Empty.
-    public static Size DrillSize(Size[] listed, Size wanted) {
-        var fault = new Size(1024, 768);
-        if (wanted != fault && listed.Contains(fault)) return fault;
-        return listed.FirstOrDefault(s => s != wanted);
-    }
-
-    static Size[] Listed(string gdiName) {
-        var sizes = new List<Size>();
-        for (int i = 0; ; i++) {
-            var m = new N.DEVMODE(); m.Size = (short)Marshal.SizeOf(typeof(N.DEVMODE));
-            if (!N.EnumDisplaySettings(gdiName, i, ref m)) break;
-            var s = new Size(m.PelsWidth, m.PelsHeight);
-            if (!sizes.Contains(s)) sizes.Add(s);
-        }
-        return sizes.ToArray();
-    }
-
-    // `TvShell.exe tv-mode drill`: the fault itself, on this PC's real TV. Puts the TV in another
-    // mode, as a new monitor layout did, and gives the running helper 15 seconds to put back the
-    // one tv.cfg wants. 0: the helper did. 1: it did not (the drill then puts it back itself).
-    // 3, 4, 5: nothing was drilled - the TV is not in the wanted mode to begin with, tv.cfg wants
-    // no mode or no TV is found, or Windows refused the fault. The TV flickers; run it from the deploy.
-    static int Drill() {
-        var tv = TvDisplay.Find();
-        if (Wanted.IsEmpty || tv == null) { Console.WriteLine("tv.cfg wants no mode, or no TV is found: nothing to drill"); return 4; }
-        if (tv.Bounds.Size != Wanted) { Console.WriteLine("the TV is at " + Text(tv.Bounds.Size) + ", not the wanted " + Text(Wanted) + ": nothing to drill"); return 3; }
-        var keep = Wanted;
-        var fault = DrillSize(Listed(tv.DeviceName), keep);
-        if (fault.IsEmpty) { Console.WriteLine("the TV lists no other mode: nothing to drill"); return 4; }
-        var others = Screen.AllScreens.Where(s => s.DeviceName != tv.DeviceName).Select(s => s.Bounds).ToArray();
-        var home = tv.Bounds.Location;
-        Cfg.Log("drill: setting the TV (" + tv.DeviceName + ") to " + Text(fault) + "; the running helper has 15 s to put back " + Text(keep));
-        Wanted = fault;
-        string problem = Apply(tv.DeviceName, Place(tv.Bounds, others, fault));
-        Wanted = keep;
-        if (problem != null) { Cfg.Warn("drill: could not set the TV to " + Text(fault) + ": " + problem); Console.WriteLine("could not set the TV to " + Text(fault) + ": " + problem); return 5; }
-        var started = DateTime.Now;
-        while ((DateTime.Now - started).TotalSeconds < 15) {
-            Thread.Sleep(250);
-            if (SizeNow(tv.DeviceName) != keep) continue;
-            var took = (DateTime.Now - started).TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
-            Cfg.Log("drill: the helper put the TV back to " + Text(keep) + " after " + took + " s");
-            Console.WriteLine("the helper put the TV back to " + Text(keep) + " after " + took + " s");
-            return 0;
-        }
-        problem = Apply(tv.DeviceName, home);
-        Cfg.Error("drill: the helper did not put the TV back to " + Text(keep) + " within 15 s; the drill put it back itself" + (problem == null ? "" : ", which failed: " + problem));
-        Console.WriteLine("the helper did not put the TV back to " + Text(keep) + " within 15 s");
-        return 1;
-    }
-
-    // `TvShell.exe tv-mode plan <wanted WxH|-> <current WxH>`: exits 1 when Plan would change the
-    // TV, 0 when not. `tv-mode place <wanted WxH> <tv x,y,w,h> [<other x,y,w,h> ...]`: prints
-    // Place as x,y and exits 0. `tv-mode parse <text>`: prints Parse as WxH, or "-" for none, and
-    // exits 0. `tv-mode check`: this PC's TV, read only, against the tv.cfg beside the exe; prints
-    // both and exits 0 when they agree or no mode is wanted, 3 when they differ, 4 with no TV.
-    // `tv-mode drill-size <wanted WxH> [<listed WxH> ...]`: prints DrillSize as WxH, or "-".
-    // `tv-mode drill`: see Drill. Bad arguments exit 254.
-    public static int Cli(string[] args) {
-        if (args.Length == 2 && args[1] == "drill") return Drill();
-        if (args.Length >= 3 && args[1] == "drill-size") {
-            var wanted = Parse(args[2]);
-            var listed = args.Skip(3).Select(Parse).ToArray();
-            if (wanted.IsEmpty || listed.Any(l => l.IsEmpty)) return 254;
-            var pick = DrillSize(listed, wanted);
-            Console.WriteLine(pick.IsEmpty ? "-" : Text(pick));
-            return 0;
-        }
-        if (args.Length == 2 && args[1] == "check") {
-            var tv = TvDisplay.Find();
-            Console.WriteLine("tv " + (tv == null ? "-" : tv.DeviceName + " " + Text(tv.Bounds.Size)) + " wanted " + (Wanted.IsEmpty ? "-" : Text(Wanted)));
-            if (Wanted.IsEmpty) return 0;
-            if (tv == null) return 4;
-            return Plan(tv.Bounds.Size, Wanted) ? 3 : 0;
-        }
-        if (args.Length == 3 && args[1] == "parse") {
-            var s = Parse(args[2]);
-            Console.WriteLine(s.IsEmpty ? "-" : Text(s));
-            return 0;
-        }
-        try {
-            if (args.Length == 4 && args[1] == "plan") {
-                var wanted = args[2] == "-" ? Size.Empty : Parse(args[2]);
-                var current = Parse(args[3]);
-                if ((args[2] != "-" && wanted.IsEmpty) || current.IsEmpty) return 254;
-                return Plan(current, wanted) ? 1 : 0;
-            }
-            if (args.Length >= 4 && args[1] == "place") {
-                var wanted = Parse(args[2]);
-                if (wanted.IsEmpty) return 254;
-                var rects = args.Skip(3).Select(a => {
-                    var n = a.Split(',').Select(int.Parse).ToArray();
-                    if (n.Length != 4) throw new FormatException(a);
-                    return new Rectangle(n[0], n[1], n[2], n[3]);
-                }).ToArray();
-                var p = Place(rects[0], rects.Skip(1).ToArray(), wanted);
-                Console.WriteLine(p.X + "," + p.Y);
-                return 0;
-            }
-        } catch (FormatException) { return 254; } catch (OverflowException) { return 254; }
-        return 254;
-    }
-}
-
 // The desk display is the primary one: the taskbar, the sign-in screen and every new window open
 // on the primary display, and the TV cannot be seen from the desk. Windows keeps one layout per
 // set of monitors, and the TV is a different monitor to it depending on whether it was on at
@@ -647,7 +403,7 @@ static class DeskPrimary {
     // The two arrays are read as bytes at the documented offsets rather than as structs:
     // DISPLAYCONFIG_MODE_INFO is 64 bytes - infoType at 0 (1 = a source, i.e. a desktop area),
     // id at 4, adapterId at 8, then for a source: width 16, height 20, position x 28, y 32.
-    internal const int PathSize = 72, ModeSize = 64;
+    const int PathSize = 72, ModeSize = 64;
     static string Apply(string desk, string tv) {
         uint np, nm; byte[] paths, modes;
         string problem = Query(out np, out paths, out nm, out modes);
@@ -712,7 +468,7 @@ static class DeskPrimary {
         return 1;
     }
 
-    internal static string Query(out uint np, out byte[] paths, out uint nm, out byte[] modes) {
+    static string Query(out uint np, out byte[] paths, out uint nm, out byte[] modes) {
         paths = modes = new byte[0]; np = nm = 0;
         const uint OnlyActivePaths = 2;
         int r = N.GetDisplayConfigBufferSizes(OnlyActivePaths, out np, out nm);
@@ -725,7 +481,7 @@ static class DeskPrimary {
     // The byte offset of the source mode whose desktop area is the display output `gdiName`
     // (\\.\DISPLAY1), or -1. DISPLAYCONFIG_SOURCE_DEVICE_NAME is 84 bytes: type (1) at 0, size
     // at 4, adapterId at 8, id at 16, then the name as 32 UTF-16 characters at 20.
-    internal static int SourceMode(byte[] modes, uint count, string gdiName) {
+    static int SourceMode(byte[] modes, uint count, string gdiName) {
         for (int i = 0; i < count; i++) {
             int o = i * ModeSize;
             if (BitConverter.ToUInt32(modes, o) != 1) continue;
@@ -2182,20 +1938,6 @@ static class N {
     [DllImport("user32.dll")] public static extern int QueryDisplayConfig(uint flags, ref uint nPaths, byte[] paths, ref uint nModes, byte[] modes, IntPtr topology);
     [DllImport("user32.dll")] public static extern int SetDisplayConfig(uint nPaths, byte[] paths, uint nModes, byte[] modes, uint flags);
     [DllImport("user32.dll")] public static extern int DisplayConfigGetDeviceInfo(byte[] packet);
-    // TvMode's second way to set the TV's resolution.
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct DEVMODE {
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
-        public short SpecVersion, DriverVersion, Size, DriverExtra;
-        public int Fields, PositionX, PositionY, DisplayOrientation, DisplayFixedOutput;
-        public short Color, Duplex, YResolution, TTOption, Collate;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
-        public short LogPixels;
-        public int BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
-        public int ICMMethod, ICMIntent, MediaType, DitherType, Reserved1, Reserved2, PanningWidth, PanningHeight;
-    }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int ChangeDisplaySettingsEx(string device, ref DEVMODE dm, IntPtr hwnd, int flags, IntPtr param);
     [StructLayout(LayoutKind.Sequential)] public struct RAWINPUTDEVICE { public ushort UsagePage, Usage; public uint Flags; public IntPtr Target; }
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
@@ -2479,7 +2221,6 @@ static class Program {
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "tile-order-notice") return TileOrder.NoticeCli(args);
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
-        if (mode == "tv-mode") return TvMode.Cli(args);
         if (mode == "launch") return Launcher.Run();
         if (mode == "kodi") return KodiLauncher.Run(args.Length > 1 ? args[1].ToLowerInvariant() : "tv");
         if (mode == "backwhen-app") return BackWhenApp.Run();
@@ -4191,9 +3932,7 @@ class Helper : Form {
 
         Stall.Enter("the tick: the primary display");
         DeskPrimary.Ensure();  // before anything is placed: the TV as primary display means "no TV"
-        Stall.Enter("the tick: the TV's resolution");
         var tv = Tv();
-        if (TvMode.Ensure(tv) == 2) tv = Tv();   // before anything is placed, on the TV's new bounds
         tvBounds = tv == null ? Rectangle.Empty : tv.Bounds;
 
         // --- the game ---

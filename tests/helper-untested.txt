@@ -85,6 +85,8 @@ N.MonitorId
 N.Rect
 N.WindowsOf
 PadKeys.Press
+TvDisplay.Find
+TvDisplay.Load
 WebApp.ForMode
 WebApp.Pid
 WebApp.Window
