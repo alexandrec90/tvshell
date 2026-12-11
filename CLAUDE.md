@@ -81,6 +81,12 @@ there, a window sent off the TV) still go to the primary display. With three dis
 `helper/TvShell.cs` is one exe in several modes — no argument is the tray helper, an
 argument is a launcher a Steam tile runs. The non-obvious constraints:
 
+- **The helper raises itself to normal priority** (`OwnPriority`). devkit's scheduled jobs
+  run below normal (Task Scheduler priority 7), and the helper a deploy starts inherits
+  that. With the game busy, Windows then gave it no CPU for seconds: on 2026-12-10 every
+  thread in it froze for 5 to 49 s, in whatever step it was in, and the controller did
+  nothing on the TV. A stall that names a different step each time is that, not one slow call.
+
 - **A launcher must be the parent of what it starts.** Steam's controller translation
   (Steam Input) follows the process tree of the tile it launched, so the game goes
   through its store launcher *started by the TvShell launcher* (an already-running store

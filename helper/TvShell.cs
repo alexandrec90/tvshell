@@ -1572,6 +1572,54 @@ static class Trace {
     }
 }
 
+// The helper runs at normal priority, whoever started it. A process inherits its starter's
+// priority class, and devkit's scheduled jobs run at Task Scheduler priority 7, below normal:
+// every deploy started the helper below normal, and it stayed so until the next sign-in. With
+// the game, Kodi and Chrome busy, Windows then gave it no CPU for seconds at a time. On
+// 2026-12-10 that froze every thread in it (the stall watchdog's own included) for 5 to 49 s,
+// in whatever step it was in, and the controller did nothing on the TV meanwhile. Normal, not
+// higher: that is what sign-in gives it, and it must not take time from the game.
+static class OwnPriority {
+    // Pure: the class to raise `current` to, or null to leave it.
+    public static ProcessPriorityClass? Raise(ProcessPriorityClass current) {
+        return current == ProcessPriorityClass.Idle || current == ProcessPriorityClass.BelowNormal
+            ? ProcessPriorityClass.Normal : (ProcessPriorityClass?)null;
+    }
+
+    // Raises this process when Raise says so, and says so. The class it ends at.
+    public static ProcessPriorityClass Ensure() {
+        using (var me = Process.GetCurrentProcess()) {
+            var was = me.PriorityClass;
+            var to = Raise(was);
+            if (to == null) return was;
+            try {
+                me.PriorityClass = to.Value;
+                Cfg.Warn("started at " + was + " priority (inherited from whoever started it; devkit's scheduled jobs run below normal) -> " + to.Value);
+            } catch (Exception ex) {
+                Cfg.Error("started at " + was + " priority and could not raise it to " + to.Value + ": " + ex.Message + "; with the game busy the helper can stall for seconds");
+            }
+            me.Refresh();
+            return me.PriorityClass;
+        }
+    }
+
+    // `TvShell.exe own-priority plan <class>`: exits 1 when Raise would raise a process at that
+    // class (Idle, BelowNormal, Normal, AboveNormal, High, RealTime), 0 when not, 254 for an
+    // unknown class. `own-priority ensure`: runs Ensure on this process, prints the class it
+    // ends at and exits 0 when that is Normal or higher, 1 when not.
+    public static int Cli(string[] args) {
+        if (args.Length == 2 && args[1] == "ensure") {
+            var now = Ensure();
+            Console.WriteLine(now);
+            return Raise(now) == null ? 0 : 1;
+        }
+        if (args.Length != 3 || args[1] != "plan") return 254;
+        ProcessPriorityClass c;
+        if (!Enum.TryParse(args[2], true, out c) || !Enum.IsDefined(typeof(ProcessPriorityClass), c)) return 254;
+        return Raise(c) == null ? 0 : 1;
+    }
+}
+
 // What the helper's thread is doing, for when it stops answering. Each handler on that thread
 // names its step (Enter) and puts back what was there when done (Leave: a handler can run inside
 // another's call); a watchdog thread of its own traces a step held past LimitMs, once, with the
@@ -2406,6 +2454,7 @@ static class Program {
         if (mode == "focus-attach-busy") return N.AttachBusyCli();
         if (mode == "window-busy") return N.WindowBusyCli();
         if (mode == "stall-watch") return Stall.Cli();
+        if (mode == "own-priority") return OwnPriority.Cli(args);
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -2455,6 +2504,7 @@ static class Program {
         bool created;
         using (var mtx = new Mutex(true, @"Local\TvShellHelper", out created)) {
             if (!created) { Cfg.Log("helper already running, this one exits"); return 0; }
+            OwnPriority.Ensure();
             Application.EnableVisualStyles();
             // An exception on the UI thread is logged and the helper keeps running.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
