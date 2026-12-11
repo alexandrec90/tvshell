@@ -21,7 +21,16 @@ INJECTED, LOWER_IL_INJECTED, EXTENDED = 0x10, 0x02, 0x01
 pytestmark = pytest.mark.ci_e2e
 
 # What this module exercises in the helper (tests/test_helper_coverage.py holds it to that).
-COVERS = ("DeskKeys.Classify", "DeskKeys.Cli", "mode:desk-key")
+COVERS = (
+    "DeskKeys.Classify",
+    "DeskKeys.Cli",
+    "mode:desk-key",
+    "DeskKeys.ReturnTo",
+    "DeskKeys.ReturnCli",
+    "mode:desk-return",
+)
+
+TV = ("-3200", "0", "1280", "768")  # the plasma, left of the two Dells
 
 
 def classify(exe: Path, *args: str) -> int:
@@ -64,3 +73,36 @@ def test_desk_key(exe, vk, flags, expected):
 @pytest.mark.parametrize("args", [[], ["65"], ["x", "0"], ["65", "-1"], ["65", "0", "1"]])
 def test_desk_key_bad_arguments_are_an_error(exe, args):
     assert classify(exe, *args) == 254
+
+
+def may_return(exe: Path, *args: str) -> int:
+    return subprocess.run([str(exe), "desk-return", *args], check=False).returncode  # noqa: S603 - our own build
+
+
+@pytest.mark.parametrize(
+    ("window", "tv", "expected"),
+    [
+        # regression, 2026-12-11: the game, remembered as the desk window when Ctrl+Alt+T put it
+        # on the desk, is back on the TV; returning focus to it kept every key on the TV
+        (("-3200", "0", "1280", "768"), TV, 0),
+        # a window on either Dell is a desk window
+        (("0", "0", "1920", "1200"), TV, 1),
+        (("282", "52", "1600", "1000"), TV, 1),
+        (("-1920", "0", "1920", "1200"), TV, 1),
+        # its centre decides: hanging over the TV's edge but centred on the desk is the desk
+        (("-2000", "0", "1000", "500"), TV, 1),
+        (("-3300", "0", "400", "500"), TV, 0),
+        # no TV found: nothing is on it
+        (("-3200", "0", "1280", "768"), ("0", "0", "0", "0"), 1),
+    ],
+)
+def test_desk_return(exe, window, tv, expected):
+    assert may_return(exe, *window, *tv) == expected
+
+
+@pytest.mark.parametrize(
+    "args",
+    [[], ["0", "0", "10", "10", "0", "0", "10"], ["x", "0", "10", "10", *TV], ["0", "0", "-1", "10", *TV]],
+)
+def test_desk_return_bad_arguments_are_an_error(exe, args):
+    assert may_return(exe, *args) == 254
