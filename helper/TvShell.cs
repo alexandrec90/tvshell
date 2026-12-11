@@ -1328,6 +1328,90 @@ static class Trace {
     }
 }
 
+// What the helper's thread is doing, for when it stops answering. Each handler on that thread
+// names its step (Enter) and puts back what was there when done (Leave: a handler can run inside
+// another's call); a watchdog thread of its own traces a step held past LimitMs, once, with the
+// windows Windows reports hung at that moment. On 2026-12-10 at 20:50 the thread was stuck 16 s
+// and the trace had nothing between its last line and the late focus event: nothing named what
+// it was waiting on, so the "stall" line is that evidence.
+static class Stall {
+    public static int LimitMs = 3000;
+    public sealed class Was { internal string Step; internal long Since; }
+    static readonly object gate = new object();
+    static string step; static long since, serial, reported = -1;
+    static Thread watcher;
+    public static Was Enter(string s) {
+        lock (gate) {
+            var was = new Was { Step = step, Since = since };
+            step = s; since = Stopwatch.GetTimestamp(); serial++;
+            return was;
+        }
+    }
+    public static void Leave(Was was) {
+        lock (gate) { step = was == null ? null : was.Step; since = was == null ? 0 : was.Since; serial++; }
+    }
+    // The line to trace now, or null: a step held at least LimitMs, not traced yet.
+    public static string Check() {
+        lock (gate) {
+            if (step == null || reported == serial) return null;
+            long ms = (Stopwatch.GetTimestamp() - since) * 1000 / Stopwatch.Frequency;
+            if (ms < LimitMs) return null;
+            reported = serial;
+            return "the helper's thread has been in " + step + " for " + (ms / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
+        }
+    }
+    // Top-level windows Windows reports hung (no message handled for 5 s); reading that never waits.
+    public static string Hung() {
+        var hung = new List<string>();
+        N.EnumWindows((h, l) => {
+            if (!N.IsWindowVisible(h) || !N.IsHungAppWindow(h)) return true;
+            uint pid; N.GetWindowThreadProcessId(h, out pid);
+            string name = "?";
+            try { using (var p = Process.GetProcessById((int)pid)) name = p.ProcessName; } catch { }
+            hung.Add(name + "[" + pid + "] 0x" + h.ToInt64().ToString("X") + " " + N.ClassOf(h));
+            return true;
+        }, IntPtr.Zero);
+        return hung.Count == 0 ? "no window is reported hung" : "windows not answering: " + string.Join(", ", hung.Take(8));
+    }
+    public static void Start(Action<string> sink) {
+        if (watcher != null) return;
+        watcher = new Thread(() => {
+            while (true) {
+                Thread.Sleep(250);
+                try { var line = Check(); if (line != null) sink(line + "; " + Hung()); } catch { }
+            }
+        }) { IsBackground = true, Name = "stall watch" };
+        watcher.Start();
+    }
+    // `TvShell.exe stall-watch`: the watchdog against a step this thread holds. 0: passed; 1: a
+    // fresh step was reported; 2: a step held past the limit was not; 3: it was reported twice;
+    // 4: a step left was reported; 5: the step a nested one returned to was not; 6: the
+    // watchdog thread did not trace a held step.
+    public static int Cli() {
+        LimitMs = 300;
+        var outer = Enter("a test step");
+        if (Check() != null) return 1;
+        Thread.Sleep(450);
+        var line = Check();
+        if (line == null || !line.Contains("a test step")) return 2;
+        if (Check() != null) return 3;
+        var inner = Enter("a nested step");
+        Leave(inner);
+        Thread.Sleep(450);
+        line = Check();
+        if (line == null || !line.Contains("a test step")) return 5;
+        Leave(outer);
+        Thread.Sleep(450);
+        if (Check() != null) return 4;
+        string seen = null;
+        Start(l => { seen = l; });
+        var held = Enter("a watched step");
+        Thread.Sleep(1200);
+        Leave(held);
+        return seen != null && seen.Contains("a watched step") && seen.Contains("hung") ? 0 : 6;
+    }
+}
+
 // Everything held on a Switch Pro controller, as the trace writes it: Nintendo's labels (A is the
 // right face button), Home and Capture included, which Pad.Buttons masks off, and a stick pushed
 // past the press threshold as a direction ("LS-left").
@@ -1768,6 +1852,7 @@ static class N {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
@@ -1981,6 +2066,60 @@ static class N {
         if (landed != to) return 2;
         return again ? 3 : 0;
     }
+
+    // Changing another process's window waits for that window's thread: z-order and style changes
+    // are messages it must handle, and SetWindowPos and SetWindowLong return only once it has. On
+    // 2026-12-10 at 20:50 Kodi was loading its programme guide with its window unanswered, the
+    // desk took focus, and the helper's thread was stuck 16 s, every press and focus change behind
+    // it. So these ask first (Answers, 250 ms) and return false, doing nothing, for a busy window;
+    // the next tick asks again.
+    // Puts the window just below `after` (IntPtr.Zero: on top), without activating it.
+    public static bool Raise(IntPtr h, IntPtr after) {
+        if (!Answers(h, 250)) return false;
+        SetWindowPos(h, after, 0, 0, 0, 0, 0x1 | 0x2 | SWP_NOACTIVATE /*NOSIZE|NOMOVE*/);
+        return true;
+    }
+    // Strips the window's border and fits its client area to `b`.
+    public static bool FitBorderless(IntPtr h, Rectangle b) {
+        if (!Answers(h, 250)) return false;
+        SetWindowLong(h, -16, GetWindowLong(h, -16) & ~0x00CF0000);
+        SetWindowPos(h, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+        return true;
+    }
+    // `TvShell.exe window-busy`: Raise and FitBorderless against a window whose thread stops
+    // answering for 3 s, as Kodi's does loading its guide. 0: both returned false within 1 s
+    // while it was busy and FitBorderless fitted it once it answered; 1: Raise waited or claimed
+    // the busy window; 2: FitBorderless did; 3: the answering window was not fitted.
+    public static int WindowBusyCli() {
+        IntPtr h = IntPtr.Zero;
+        var ready = new ManualResetEvent(false);
+        var done = new ManualResetEvent(false);
+        var t = new Thread(() => {
+            var f = new Form { FormBorderStyle = FormBorderStyle.Sizable, StartPosition = FormStartPosition.Manual,
+                Bounds = new Rectangle(0, 0, 200, 150), ShowInTaskbar = false, Opacity = 0 };
+            f.Show(); h = f.Handle; ready.Set();
+            Thread.Sleep(3000);   // busy: no message is handled
+            while (!done.WaitOne(20)) Application.DoEvents();
+            f.Close();
+        });
+        t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
+        ready.WaitOne();
+        var since = Stopwatch.StartNew();
+        var to = new Rectangle(40, 30, 220, 160);
+        var sw = Stopwatch.StartNew();
+        bool raised = Raise(h, IntPtr.Zero);
+        long raiseTook = sw.ElapsedMilliseconds;
+        sw.Restart();
+        bool fitted = FitBorderless(h, to);
+        long fitTook = sw.ElapsedMilliseconds;
+        Thread.Sleep((int)Math.Max(0, 4000 - since.ElapsedMilliseconds));
+        bool fittedLater = FitBorderless(h, to);
+        var client = ClientScreenRect(h);
+        done.Set(); t.Join();
+        if (raised || raiseTook >= 1000) return 1;
+        if (fitted || fitTook >= 1000) return 2;
+        return fittedLater && client == to ? 0 : 3;
+    }
 }
 
 static class Program {
@@ -2007,6 +2146,8 @@ static class Program {
         if (mode == "focus-landed") return N.LandedCli(args);
         if (mode == "place-busy") return N.PlaceBusyCli();
         if (mode == "focus-attach-busy") return N.AttachBusyCli();
+        if (mode == "window-busy") return N.WindowBusyCli();
+        if (mode == "stall-watch") return Stall.Cli();
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -2888,10 +3029,12 @@ class Helper : Form {
         tray = new NotifyIcon { Icon = ico, Text = tip, ContextMenuStrip = menu, Visible = true };
         CreateHandle(); // the form is never shown, so create its window explicitly for the hotkey
         timer = new System.Windows.Forms.Timer { Interval = 1000 };
-        timer.Tick += (s, e) => { try { Tick(); } catch (Exception ex) { Fault("tick", ex); } };
+        // A step held over 3 s on this thread goes to the trace with the hung windows (Stall).
+        Stall.Start(line => Trace.Write("stall", line));
+        timer.Tick += (s, e) => { var was = Stall.Enter("the tick"); try { Tick(); } catch (Exception ex) { Fault("tick", ex); } finally { Stall.Leave(was); } };
         timer.Start();
         mouseTimer = new System.Windows.Forms.Timer { Interval = 100 };
-        mouseTimer.Tick += (s, e) => { try { KeepMouseOnDesk(); RememberDeskWindow(); } catch (Exception ex) { Fault("mouse", ex); } };
+        mouseTimer.Tick += (s, e) => { var was = Stall.Enter("the mouse timer"); try { KeepMouseOnDesk(); RememberDeskWindow(); } catch (Exception ex) { Fault("mouse", ex); } finally { Stall.Leave(was); } };
         mouseTimer.Start();
         keyHookProc = OnKey;   // held in a field: a collected delegate would crash the hook
         // On a thread of its own, with nothing else to do. Windows calls a low-level keyboard hook
@@ -2911,7 +3054,10 @@ class Helper : Form {
         hookReady.WaitOne(5000);
         if (keyHook == IntPtr.Zero) Cfg.Error("keyboard hook unavailable (error " + hookError + "): the keyboard will not return focus to the desk");
         // Every focus change, whoever caused it: without it, "the game lost focus" has no culprit.
-        fgHookProc = OnForeground;
+        fgHookProc = (hook, ev, h, obj, child, thread, time) => {
+            var was = Stall.Enter("the focus hook");
+            try { OnForeground(hook, ev, h, obj, child, thread, time); } finally { Stall.Leave(was); }
+        };
         fgHook = N.SetWinEventHook(3 /*EVENT_SYSTEM_FOREGROUND*/, 3, IntPtr.Zero, fgHookProc, 0, 0, 0x2 /*OUTOFCONTEXT|SKIPOWNPROCESS*/);
         if (fgHook == IntPtr.Zero) Cfg.Warn("focus-change hook unavailable: focus changes will not be logged");
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplays;
@@ -3201,7 +3347,7 @@ class Helper : Form {
             lastPadFocus = DateTime.Now;
             if (uncover == Uncovered.Act.RaiseFocused) {
                 var chosen = fg == onGame ? "game" : "TV app";
-                N.SetWindowPos(fg, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE, HWND_TOP*/);
+                N.Raise(fg, IntPtr.Zero);   // not answering: left, and "not raised yet" says so
                 bool shown = N.GetAncestor(N.WindowFromPoint(centre), 2) == fg;
                 Cfg.Log("controller press -> focus just moved to the " + chosen + " behind the " + (top == onGame ? "game" : "TV app")
                     + " -> kept it, " + (shown ? "raised it" : "not raised yet"));
@@ -3293,6 +3439,8 @@ class Helper : Form {
         if (DeskBlank.RegisterPowerSettingNotification(Handle, ref DeskBlank.ConsoleDisplayState, 0 /*DEVICE_NOTIFY_WINDOW_HANDLE*/) == IntPtr.Zero) Cfg.Warn("display-state notifications unavailable: the desk monitor will not go to standby while the TV plays");
     }
     protected override void WndProc(ref Message m) {
+        var was = Stall.Enter(m.Msg == 0x00FF ? "the controller's input" : m.Msg == 0x312 ? "Ctrl+Alt+T" : "window message 0x" + m.Msg.ToString("X"));
+        try {
         if (m.Msg == 0x312 && m.WParam.ToInt32() == HOTKEY) SetTarget(gameScreen == "tv" ? "desk" : "tv", true, "Ctrl+Alt+T");
         // WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE: POWERBROADCAST_SETTING is the setting's GUID
         // (16 bytes), the data length, then the data - here the display state (DeskBlank.IsOn).
@@ -3323,6 +3471,7 @@ class Helper : Form {
             } catch (Exception ex) { Fault("raw input", ex); }
         }
         base.WndProc(ref m);
+        } finally { Stall.Leave(was); }
     }
     protected override void OnFormClosed(FormClosedEventArgs e) {
         N.UnregisterHotKey(Handle, HOTKEY);
@@ -3406,6 +3555,9 @@ class Helper : Form {
         foreach (var h in stray) {
             int tries; deskMoves.TryGetValue(h, out tries);
             if (tries >= 3) continue;
+            // The moves below wait for the window's thread: a busy one is asked again next tick,
+            // with no try counted (N.Raise says why).
+            if (!N.Answers(h, 250)) continue;
             deskMoves[h] = ++tries;
             var sb = new StringBuilder(256); N.GetWindowText(h, sb, 256);
             uint pid; N.GetWindowThreadProcessId(h, out pid);
@@ -3503,9 +3655,11 @@ class Helper : Form {
     // controller (which goes to the first TV app it finds) never reaches the second. Apps
     // already open when the helper starts are left as they are.
     bool tvAppsSeen = false;
+    // TV apps whose window was found not answering, traced once until it answers again (N.Raise).
+    readonly HashSet<string> busyApps = new HashSet<string>();
     void KeepTvApps(Screen tv) {
         var started = new List<TvApp>();
-        foreach (var a in tvApps) { bool was = a.Running; KeepTvApp(a, tv); if (!was && a.Running) started.Add(a); }
+        foreach (var a in tvApps) { Stall.Enter("the tick: keeping " + a.Name + " on the TV"); bool was = a.Running; KeepTvApp(a, tv); if (!was && a.Running) started.Add(a); }
         if (tvAppsSeen && started.Count == 1)
             foreach (var other in tvApps) {
                 if (other == started[0] || !other.Running) continue;
@@ -3541,13 +3695,12 @@ class Helper : Form {
             bool held = Cfg.Hold(a.Proc);
             Cfg.Log(a.Name + " started (pid " + pid + (held ? "" : ", exit code will be unknown") + ")");
         }
-        if (N.IsIconic(h)) N.ShowWindow(h, 9);
+        if (N.IsIconic(h)) N.ShowWindowAsync(h, 9);
         if (a.Borderless) {
             int style = N.GetWindowLong(h, -16);
             if ((style & 0x00CF0000) != 0 || N.ClientScreenRect(h) != tv.Bounds) {
-                N.SetWindowLong(h, -16, style & ~0x00CF0000);
-                N.SetWindowPos(h, IntPtr.Zero, tv.Bounds.X, tv.Bounds.Y, tv.Bounds.Width, tv.Bounds.Height, N.SWP_NOZORDER | N.SWP_FRAMECHANGED | N.SWP_NOACTIVATE);
-                Cfg.Log("placed " + a.Name + " on TV " + tv.Bounds);
+                if (N.FitBorderless(h, tv.Bounds)) { busyApps.Remove(a.Name); Cfg.Log("placed " + a.Name + " on TV " + tv.Bounds); }
+                else if (busyApps.Add(a.Name)) Trace.Write("tv", a.Name + " is not answering -> left as it is until it does");
             }
         } else {
             var r = N.Rect(h);
@@ -3568,7 +3721,7 @@ class Helper : Form {
                     // Regression (2026-11-29 12:09): Kodi crashed behind the game being played,
                     // its launcher restarted it, its new window took focus, and the helper then
                     // confirmed it. The game gets focus back and Kodi goes behind it.
-                    N.SetWindowPos(h, gameHwnd, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE*/);
+                    if (!N.Raise(h, gameHwnd)) Trace.Write("tv", a.Name + " is not answering -> not put behind the game");
                     bool back = N.Focus(gameHwnd);
                     Cfg.Log(a.Name + " came back while the game was being played -> " + (back ? "focus back to the game, " + a.Name + " behind it"
                         : "could not focus the game (focus stays with " + Describe(N.GetForegroundWindow()) + ")"));
@@ -3583,8 +3736,8 @@ class Helper : Form {
                 case NewTvApp.Act.LeaveGame:
                     // Its first window can land on top without focus: the game would have the
                     // controller with Kodi drawn over it. Behind the game, without activating.
-                    if (N.GetAncestor(N.WindowFromPoint(mid), 2) == h)
-                        N.SetWindowPos(h, gameHwnd, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE*/);
+                    if (N.GetAncestor(N.WindowFromPoint(mid), 2) == h && !N.Raise(h, gameHwnd))
+                        Trace.Write("tv", a.Name + " is not answering -> not put behind the game");
                     Cfg.Log(a.Name + " started while the game is in front on the TV -> left behind the game");
                     break;
             }
@@ -3597,10 +3750,14 @@ class Helper : Form {
         var centre = new N.POINT { X = tv.Bounds.X + tv.Bounds.Width / 2, Y = tv.Bounds.Y + tv.Bounds.Height / 2 };
         var onTop = N.GetAncestor(N.WindowFromPoint(centre), 2);
         if (onTop != h && (onTop == IntPtr.Zero || onTop != gameHwnd) && !SteamInFront() && !FocusIsOnTv()) {
-            N.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x10 /*NOSIZE|NOMOVE|NOACTIVATE, HWND_TOP*/);
-            bool raised = N.GetAncestor(N.WindowFromPoint(centre), 2) == h;
-            if (raised || !a.CoveredLogged) Cfg.Log(a.Name + " was covered -> " + (raised ? "brought to front" : "stays covered until the controller is used"));
-            a.CoveredLogged = !raised;
+            if (!N.Raise(h, IntPtr.Zero)) {
+                if (busyApps.Add(a.Name)) Trace.Write("tv", a.Name + " is covered and not answering -> raised once it answers");
+            } else {
+                busyApps.Remove(a.Name);
+                bool raised = N.GetAncestor(N.WindowFromPoint(centre), 2) == h;
+                if (raised || !a.CoveredLogged) Cfg.Log(a.Name + " was covered -> " + (raised ? "brought to front" : "stays covered until the controller is used"));
+                a.CoveredLogged = !raised;
+            }
         }
         // Kodi 21.3 playing video behind another window (the game, Big Picture) stops presenting
         // frames ("OutputPicture - timeout waiting for buffer" in its log) and minutes later crashes
@@ -3658,6 +3815,8 @@ class Helper : Form {
     }
 
     void Tick() {
+        // Each part names itself for the watchdog (Stall); the timer's handler puts its step back.
+        Stall.Enter("the tick: the trace");
         // --- the trace (Trace) --- what the TV shows, each time it changes, with a screenshot
         // (one per two seconds at most); a mark asked for; and UDP ports (Ports). On its own,
         // like the desk below: recording must never stop the rest of the tick.
@@ -3711,6 +3870,7 @@ class Helper : Form {
             }
         } catch (Exception ex) { Fault("trace", ex); }
 
+        Stall.Enter("the tick: the desk monitor's standby");
         // --- the desk monitor while the TV plays (DeskBlank) --- first, and on its own: a fault
         // here must not stop the rest of the tick, nor the rest of the tick stop a wake.
         try {
@@ -3726,11 +3886,13 @@ class Helper : Form {
             }
         } catch (Exception ex) { Fault("desk blank", ex); }
 
+        Stall.Enter("the tick: the primary display");
         DeskPrimary.Ensure();  // before anything is placed: the TV as primary display means "no TV"
         var tv = Tv();
         tvBounds = tv == null ? Rectangle.Empty : tv.Bounds;
 
         // --- the game ---
+        Stall.Enter("the tick: the game");
         var procs = Game.Running();
         if (procs.Length == 0) {
             // Big Picture often comes back black (and with the wrong controller layout) after a
@@ -3779,9 +3941,13 @@ class Helper : Form {
 
         // --- Big Picture ---
         if (tv == null) return;
+        Stall.Enter("the tick: a black Steam window");
         RetakeFromBlankSteam(tv);
+        Stall.Enter("the tick: the TV apps");
         KeepTvApps(tv);
+        Stall.Enter("the tick: desk windows on the TV");
         SendDeskWindowsHome(tv);
+        Stall.Enter("the tick: Big Picture");
         var web = new HashSet<uint>(Process.GetProcessesByName("steamwebhelper").Select(p => (uint)p.Id));
         var bp = N.WindowsOf(web.Contains, t => t == "Steam Big Picture Mode");
         bool steamUp = Process.GetProcessesByName("steam").Length > 0;
