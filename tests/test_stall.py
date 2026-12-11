@@ -9,7 +9,8 @@ exe's ``stall-watch`` mode holds steps on its own thread against a 300 ms limit.
 At 22:50 the same evening the trace named "the controller's input" held 3.1 s while the focus
 event behind the ERROR came 44 s late, and said neither how long the step was held nor what
 came after it. A step traced as held is now traced again when the thread moves on, with how
-long it was held and the step that followed (codes 7 to 9).
+long it was held, the full garbage collections meanwhile and the step that followed (codes 7
+to 9), and both lines carry the PC's free memory.
 """
 
 from __future__ import annotations
@@ -20,11 +21,13 @@ COVERS = (
     "Stall.Enter",
     "Stall.Leave",
     "Stall.Check",
+    "Stall.Seconds",
+    "Stall.Since",
+    "Stall.Memory",
     "Stall.Hung",
     "Stall.Start",
     "Stall.Cli",
     "Stall.Moved",
-    "Stall.Seconds",
     "Stall.TakeMoved",
     "mode:stall-watch",
 )
@@ -35,10 +38,10 @@ MESSAGES = {
     3: "a held step was reported twice",
     4: "a step already left was reported",
     5: "the step a nested one returned to was not reported",
-    6: "the watchdog thread did not report a held step with the hung windows",
+    6: "the watchdog thread did not report a held step with the hung windows and free memory",
     7: "a held step's end was not reported with how long it was held and what came next",
-    8: "an end was reported for a step never reported held, or twice",
-    9: "the watchdog thread did not report a held step's end",
+    8: "an end was reported for a step never reported held, twice, or while still in it",
+    9: "the watchdog thread did not report a held step's end with the free memory",
 }
 
 
