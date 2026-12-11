@@ -70,6 +70,11 @@ FOCUS_REFUSALS = 5
 FOCUS_SHARE = 1 / 3
 # How much of Kodi's log before a crash is evidence.
 CONTEXT_BEFORE = _dt.timedelta(seconds=90)
+# Windows stamps the crash event when the fault is raised, and Kodi's other threads go on
+# logging until the process is torn down: on 2026-12-11 its last line came 6.5 s after the
+# event, and a 5 s cut made "lost diff" look like its last word. A log that begins after the
+# crash is the restarted Kodi's, never the crashed one's, so a long tail takes nothing from it.
+CONTEXT_AFTER = _dt.timedelta(seconds=60)
 CONTEXT_LINES = 60
 # A dump this close to a logged crash is the same crash.
 SAME_CRASH = _dt.timedelta(minutes=2)
@@ -261,17 +266,22 @@ def collapse(lines: Sequence[str]) -> list[str]:
 
 
 def kodi_context(when: _dt.datetime, logs: Iterable[Path]) -> list[str]:
-    """What Kodi logged in the `CONTEXT_BEFORE` up to a crash, from whichever log holds it."""
-    start, end = when - CONTEXT_BEFORE, when + _dt.timedelta(seconds=5)
+    """What the crashed Kodi logged from `CONTEXT_BEFORE` the crash to its end, from any log.
+
+    Each log holds one run of Kodi; one whose first line is after the crash is a later run.
+    """
+    start, end = when - CONTEXT_BEFORE, when + CONTEXT_AFTER
     seen: dict[str, None] = {}
     for log in logs:
         try:
-            text = log.read_text(encoding="utf-8", errors="replace")
+            text = log.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
-        for line in text.splitlines():
-            m = KODI_LINE.match(line)
-            if m and start <= _dt.datetime.strptime(m.group(1), STAMP) <= end:
+        stamped = [(m.group(1), line) for line in text.splitlines() if (m := KODI_LINE.match(line))]
+        if stamped and _dt.datetime.strptime(stamped[0][0], STAMP) > when:
+            continue
+        for stamp, line in stamped:
+            if start <= _dt.datetime.strptime(stamp, STAMP) <= end:
                 seen.setdefault(line, None)
     return collapse(sorted(seen))[-CONTEXT_LINES:]
 
