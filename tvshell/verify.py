@@ -113,7 +113,9 @@ def resolution_check(exe: Path, run: Run = run_exe) -> Check:
         return Check("resolution", False, f"the TV is not at the mode tv.cfg wants: {said}")
     if done.returncode == MODE_NO_TV:
         return Check("resolution", False, f"tv.cfg wants a mode but no TV is found: {said}")
-    return Check("resolution", False, f"tv-mode check answered {done.returncode}: {said}".rstrip(": "))
+    return Check(
+        "resolution", False, f"tv-mode check answered {done.returncode}: {said}".rstrip(": ")
+    )
 
 
 def resolution_drill_check(
@@ -133,7 +135,9 @@ def resolution_drill_check(
     if done.returncode != DRILL_PASSED:
         return Check(name, False, f"drill answered {done.returncode}: {said}; now {after}")
     if after != before:
-        return Check(name, False, f"the displays did not come back as they were: {before} -> {after}")
+        return Check(
+            name, False, f"the displays did not come back as they were: {before} -> {after}"
+        )
     return Check(name, True, f"{said}; displays as before: {after}")
 
 

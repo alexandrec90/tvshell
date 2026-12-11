@@ -59,7 +59,9 @@ def test_plan(exe, current, expected):
     assert own_priority(exe, "plan", current).returncode == expected
 
 
-@pytest.mark.parametrize("args", [[], ["plan"], ["plan", "Fast"], ["plan", "5"], ["plan", "Normal", "x"], ["raise"]])
+@pytest.mark.parametrize(
+    "args", [[], ["plan"], ["plan", "Fast"], ["plan", "5"], ["plan", "Normal", "x"], ["raise"]]
+)
 def test_bad_arguments_are_an_error(exe, args):
     assert own_priority(exe, *args).returncode == BAD
 
