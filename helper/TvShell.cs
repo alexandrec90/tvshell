@@ -859,6 +859,26 @@ static class DeskKeys {
         if (args.Length != 3 || !uint.TryParse(args[1], out vk) || !uint.TryParse(args[2], out flags)) return 254;
         return Classify(vk, flags);
     }
+
+    // Pure: may focus go back to the remembered desk window, whose rectangle is `win`? Not when
+    // it is on the TV now. Ctrl+Alt+T moving the game to the desk made it the remembered desk
+    // window, and moving it back left it so: on 2026-12-11 every key then "returned" focus to
+    // the game on the TV, each held back, Ctrl+Alt+T too, with the cursor clipped to the TV by
+    // the game and no key able to get it out. An empty `tv` (no TV found) refuses nothing.
+    public static bool ReturnTo(Rectangle win, Rectangle tv) {
+        if (tv.IsEmpty) return true;
+        return !tv.Contains(new Point(win.X + win.Width / 2, win.Y + win.Height / 2));
+    }
+
+    // `TvShell.exe desk-return <x> <y> <w> <h> <tv x> <tv y> <tv w> <tv h>`: exits 1 when
+    // ReturnTo allows the window, 0 when not, 254 on bad arguments.
+    public static int ReturnCli(string[] args) {
+        if (args.Length != 9) return 254;
+        var n = new int[8];
+        for (int i = 0; i < 8; i++) if (!int.TryParse(args[i + 1], out n[i])) return 254;
+        if (n[2] < 0 || n[3] < 0 || n[6] < 0 || n[7] < 0) return 254;
+        return ReturnTo(new Rectangle(n[0], n[1], n[2], n[3]), new Rectangle(n[4], n[5], n[6], n[7])) ? 1 : 0;
+    }
 }
 
 // Whether a Switch Pro controller report is a fresh press. Steam switches the controller between
@@ -2550,6 +2570,7 @@ static class Program {
         if (mode == "blank-steam") return BlankSteam.Cli(args);
         if (mode == "pad-keys") return PadKeys.Cli(args);
         if (mode == "desk-key") return DeskKeys.Cli(args);
+        if (mode == "desk-return") return DeskKeys.ReturnCli(args);
         if (mode == "close-store-launcher") return Launcher.CloseStoreLauncherCli();
         if (mode == "stop-kodi-video") return KodiLauncher.StopVideoCli(args);
         if (mode == "tile-launcher") return Launcher.TileLauncherCli(args);
@@ -3666,6 +3687,10 @@ class Helper : Form {
 
     void ReturnToDesk() {
         var target = lastDeskWindow;
+        if (target != IntPtr.Zero && N.IsWindow(target) && !DeskKeys.ReturnTo(N.Rect(target), tvBounds)) {
+            Cfg.Log("keyboard on desk -> the last desk window, " + Describe(target) + ", is on the TV now -> the desktop instead");
+            target = IntPtr.Zero;
+        }
         if (target == IntPtr.Zero || !N.IsWindow(target) || !N.IsWindowVisible(target)) target = N.GetShellWindow();
         if (target == IntPtr.Zero) return;
         if (N.Focus(target)) Cfg.Log("keyboard on desk -> focus back to the desk");
