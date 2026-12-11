@@ -1339,6 +1339,8 @@ static class Stall {
     public sealed class Was { internal string Step; internal long Since; }
     static readonly object gate = new object();
     static string step; static long since, serial, reported = -1;
+    // The step last reported, until the thread leaves it (Over).
+    static string stuckStep; static long stuckSince; static int stuckGcs;
     static Thread watcher;
     public static Was Enter(string s) {
         lock (gate) {
@@ -1357,8 +1359,38 @@ static class Stall {
             long ms = (Stopwatch.GetTimestamp() - since) * 1000 / Stopwatch.Frequency;
             if (ms < LimitMs) return null;
             reported = serial;
-            return "the helper's thread has been in " + step + " for " + (ms / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s";
+            stuckStep = step; stuckSince = since; stuckGcs = GC.CollectionCount(2);
+            return "the helper's thread has been in " + step + " for " + Seconds(ms) + " s";
         }
+    }
+    // The line to trace once the thread is out of the step Check last reported, or null. How long
+    // the stall lasted is the half the first line cannot say: 2026-12-10 22:50 was reported at
+    // 3.1 s, and only the late focus event's 44 s said the rest.
+    public static string Over() {
+        lock (gate) {
+            if (stuckStep == null || (step == stuckStep && since == stuckSince)) return null;
+            long ms = (Stopwatch.GetTimestamp() - stuckSince) * 1000 / Stopwatch.Frequency;
+            var line = "the helper's thread is out of " + stuckStep + " after about " + Seconds(ms) + " s; full garbage collections meanwhile: " + (GC.CollectionCount(2) - stuckGcs);
+            stuckStep = null;
+            return line;
+        }
+    }
+    static string Seconds(long ms) { return (ms / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture); }
+
+    [StructLayout(LayoutKind.Sequential)]
+    sealed class MemoryStatus {
+        public uint Length = (uint)Marshal.SizeOf(typeof(MemoryStatus)); public uint Load;
+        public ulong TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtendedVirtual;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GlobalMemoryStatusEx([In, Out] MemoryStatus m);
+    // Whether the PC was short of memory, which a stall that names no hung window may come down to:
+    // a thread whose pages were trimmed waits on the disk for each one it touches again.
+    public static string Memory() {
+        var m = new MemoryStatus();
+        string free = GlobalMemoryStatusEx(m) ? (m.AvailPhys / (1024 * 1024)) + " MB of " + (m.TotalPhys / (1024 * 1024)) + " MB free" : "memory unreadable";
+        long ws = 0;
+        try { using (var p = Process.GetCurrentProcess()) ws = p.WorkingSet64 / (1024 * 1024); } catch { }
+        return "the PC had " + free + ", the helper held " + ws + " MB";
     }
     // Top-level windows Windows reports hung (no message handled for 5 s); reading that never waits.
     public static string Hung() {
@@ -1378,7 +1410,10 @@ static class Stall {
         watcher = new Thread(() => {
             while (true) {
                 Thread.Sleep(250);
-                try { var line = Check(); if (line != null) sink(line + "; " + Hung()); } catch { }
+                try {
+                    var line = Check(); if (line != null) sink(line + "; " + Hung() + "; " + Memory());
+                    var over = Over(); if (over != null) sink(over + "; " + Memory());
+                } catch { }
             }
         }) { IsBackground = true, Name = "stall watch" };
         watcher.Start();
@@ -1386,7 +1421,8 @@ static class Stall {
     // `TvShell.exe stall-watch`: the watchdog against a step this thread holds. 0: passed; 1: a
     // fresh step was reported; 2: a step held past the limit was not; 3: it was reported twice;
     // 4: a step left was reported; 5: the step a nested one returned to was not; 6: the
-    // watchdog thread did not trace a held step.
+    // watchdog thread did not trace a held step; 7: it did not trace the step's end, or traced it
+    // without the memory; 8: a step's end was reported while the thread was still in it.
     public static int Cli() {
         LimitMs = 300;
         var outer = Enter("a test step");
@@ -1403,12 +1439,64 @@ static class Stall {
         Leave(outer);
         Thread.Sleep(450);
         if (Check() != null) return 4;
-        string seen = null;
-        Start(l => { seen = l; });
+        Over();   // the steps above were reported by hand: forget them before the watchdog runs
+        var lines = new List<string>();
+        Start(l => { lock (lines) lines.Add(l); });
         var held = Enter("a watched step");
         Thread.Sleep(1200);
+        string[] seen; lock (lines) seen = lines.ToArray();
+        if (!seen.Any(l => l.Contains("has been in a watched step") && l.Contains("hung") && l.Contains("MB free"))) return 6;
+        if (seen.Any(l => l.Contains("out of"))) return 8;
         Leave(held);
-        return seen != null && seen.Contains("a watched step") && seen.Contains("hung") ? 0 : 6;
+        Thread.Sleep(800);
+        lock (lines) seen = lines.ToArray();
+        return seen.Any(l => l.Contains("out of a watched step after about") && l.Contains("MB free")) ? 0 : 7;
+    }
+}
+
+// Every method of the helper compiled at start, on a thread of its own. .NET compiles a method the
+// first time it runs, on the thread that runs it, loading what it names from disk as it goes; on
+// the helper's thread that is a handler hours after start, when Windows has trimmed the process.
+// On 2026-12-10 at 22:50 the first controller report in the helper's 80 minutes held that thread
+// 49 s between the raw input read and the first line of OnPadReport, which had never run, while
+// the watchdog thread kept answering and no window was hung.
+static class Warm {
+    const System.Reflection.BindingFlags All = System.Reflection.BindingFlags.DeclaredOnly | System.Reflection.BindingFlags.Instance
+        | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+    // `Class.Method` of each method compiled; `failed` counts those that could not be.
+    public static List<string> Run(IEnumerable<Type> types, out int failed) {
+        var done = new List<string>(); failed = 0;
+        foreach (var t in types) {
+            if (t.ContainsGenericParameters) continue;
+            var all = t.GetMethods(All).Cast<System.Reflection.MethodBase>().Concat(t.GetConstructors(All));
+            foreach (var m in all) {
+                if (m.IsAbstract || m.ContainsGenericParameters || (m.IsStatic && m.IsConstructor)
+                    || (m.Attributes & System.Reflection.MethodAttributes.PinvokeImpl) != 0
+                    || (m.GetMethodImplementationFlags() & (System.Reflection.MethodImplAttributes.InternalCall | System.Reflection.MethodImplAttributes.Runtime)) != 0) continue;
+                try { System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(m.MethodHandle); done.Add(t.Name + "." + m.Name); }
+                catch { failed++; }
+            }
+        }
+        return done;
+    }
+    public static void Start(Action<string> sink) {
+        new Thread(() => {
+            var clock = Stopwatch.StartNew(); int failed;
+            try {
+                var done = Run(typeof(Warm).Assembly.GetTypes(), out failed);
+                sink("compiled " + done.Count + " of the helper's methods in " + clock.ElapsedMilliseconds + " ms" + (failed > 0 ? "; " + failed + " could not be" : ""));
+            } catch (Exception ex) { sink("compiling the helper's methods failed: " + ex.Message); }
+        }) { IsBackground = true, Name = "warm", Priority = ThreadPriority.BelowNormal }.Start();
+    }
+    // `TvShell.exe warm`: compiles every method as the helper does at start. 0: the controller's
+    // path (Helper.OnPadReport, Helper.WndProc, PadNames.Of) was among them; 1: it was not;
+    // 2: nothing was compiled.
+    public static int Cli() {
+        int failed;
+        var done = Run(typeof(Warm).Assembly.GetTypes(), out failed);
+        Console.WriteLine(done.Count + " compiled, " + failed + " could not be");
+        if (done.Count == 0) return 2;
+        return new[] { "Helper.OnPadReport", "Helper.WndProc", "PadNames.Of" }.All(done.Contains) ? 0 : 1;
     }
 }
 
@@ -2148,6 +2236,7 @@ static class Program {
         if (mode == "focus-attach-busy") return N.AttachBusyCli();
         if (mode == "window-busy") return N.WindowBusyCli();
         if (mode == "stall-watch") return Stall.Cli();
+        if (mode == "warm") return Warm.Cli();
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -3031,6 +3120,8 @@ class Helper : Form {
         timer = new System.Windows.Forms.Timer { Interval = 1000 };
         // A step held over 3 s on this thread goes to the trace with the hung windows (Stall).
         Stall.Start(line => Trace.Write("stall", line));
+        // Nothing compiles on this thread later, in the middle of a press (Warm).
+        Warm.Start(line => Trace.Write("warm", line));
         timer.Tick += (s, e) => { var was = Stall.Enter("the tick"); try { Tick(); } catch (Exception ex) { Fault("tick", ex); } finally { Stall.Leave(was); } };
         timer.Start();
         mouseTimer = new System.Windows.Forms.Timer { Interval = 100 };
@@ -3452,6 +3543,10 @@ class Helper : Form {
             } catch (Exception ex) { Fault("display state", ex); }
         }
         if (m.Msg == 0x00FF) {  // WM_INPUT
+            // Read first, then handled, each step named (Stall): 2026-12-10 22:50 was held 49 s
+            // somewhere in this message, and "the controller's input" could not say which half.
+            var reports = new List<byte[]>();
+            var reading = Stall.Enter("reading the controller's report from Windows");
             try {
                 uint hdr = (uint)(8 + 2 * IntPtr.Size), size = 0;
                 N.GetRawInputData(m.LParam, 0x10000003, IntPtr.Zero, ref size, hdr);
@@ -3463,12 +3558,17 @@ class Helper : Form {
                             for (int i = 0; i < count && each > 0; i++) {
                                 var rep = new byte[each];
                                 Marshal.Copy(IntPtr.Add(buf, (int)hdr + 8 + i * each), rep, 0, each);
-                                OnPadReport(rep);
+                                reports.Add(rep);
                             }
                         }
                     } finally { Marshal.FreeHGlobal(buf); }
                 }
             } catch (Exception ex) { Fault("raw input", ex); }
+            finally { Stall.Leave(reading); }
+            var handling = Stall.Enter("handling the controller's report");
+            try { foreach (var rep in reports) OnPadReport(rep); }
+            catch (Exception ex) { Fault("raw input", ex); }
+            finally { Stall.Leave(handling); }
         }
         base.WndProc(ref m);
         } finally { Stall.Leave(was); }
