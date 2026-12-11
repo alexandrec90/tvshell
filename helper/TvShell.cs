@@ -2058,6 +2058,60 @@ static class MarkFix {
         return new[] { "python", "\"" + script + "\" run --due" };
     }
 
+    // The fixer itself, started by the mark. devkit's run above reaches a fixer only through its fix
+    // pass, and on 2026-12-11 that pass was held behind its own harness work: marks taken at 16:40
+    // and 16:42 had no fixer at 16:55. The owner's rule is that a mark is fixed at once, so the mark
+    // starts a background Claude Code session in a worktree of its own, in the tvshell checkout
+    // beside devkit's (the projects root devkit's pass uses), told where the mark is. devkit's run is
+    // then only the fallback, when the session cannot start; its scheduled health check still sees
+    // a mark no fixer resolved.
+    public static string Checkout(string devkitDir) {
+        if (string.IsNullOrWhiteSpace(devkitDir)) return null;
+        var root = Path.GetDirectoryName(devkitDir.Trim().TrimEnd('\\', '/'));
+        return string.IsNullOrEmpty(root) ? null : Path.Combine(root, Project);
+    }
+
+    // Pure: the opening prompt, one line. Its first sentence is the one devkit's fix pass opens a
+    // fixer with, which is what exempts a fixer from session-scope.md (tests, provisioning).
+    public static string Prompt(string markDir) {
+        return "You are a fixer session, dispatched by the fix pass: TvShell started you the moment the owner marked a problem on the TV, "
+            + "so the fix is wanted now. Read .claude/fixer.md first, then CLAUDE.md's 'Logging and the runtime health check'. "
+            + "The mark is " + markDir + ": its why.txt, screenshots, trace.log, tvshell.log and kodi.log. "
+            + "Diagnose from the trace and the screenshots, write the regression test first, fix the helper, deploy it "
+            + "(python -m tvshell.deploy --no-drill, someone is using the TV) and land it with /land. "
+            + "Then write resolved.txt in the mark's folder saying what you found and what you changed, "
+            + "or what blocks the fix if you could not make it.";
+    }
+
+    // Pure: the arguments to `claude` for the session (the program is `claude`, from the PATH). As
+    // devkit starts a background fixer: no MCP servers (a browser server was a third of a fixer's
+    // memory), and no AskUserQuestion, since nobody watches it. The worktree and the name carry the
+    // mark's stamp, so `claude agents` shows which mark a session is at.
+    public static string SessionArgs(string markDir) {
+        var stamp = Path.GetFileName((markDir ?? "").TrimEnd('\\', '/'));
+        if (stamp == "") return null;
+        return "--bg --worktree mark-" + stamp + " --name \"tvshell mark " + stamp + "\" --strict-mcp-config"
+            + " --disallowedTools AskUserQuestion -- \"" + Prompt(markDir).Replace("\"", "'") + "\"";
+    }
+
+    // Starts the fixer for the mark in `markDir`; falls back to devkit's run when it cannot. True
+    // when either started.
+    public static bool Start(string markDir) {
+        var devkit = Environment.GetEnvironmentVariable("DEVKIT_DIR");
+        var checkout = Checkout(devkit);
+        var args = SessionArgs(markDir);
+        if (checkout == null || !Directory.Exists(checkout)) Cfg.Warn("mark: no tvshell checkout beside DEVKIT_DIR (" + (checkout ?? "unset") + "), so no fixer session is started");
+        else if (args == null) Cfg.Warn("mark: no mark folder, so no fixer session is started");
+        else {
+            try {
+                var p = Process.Start(new ProcessStartInfo("claude", args) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = checkout });
+                Cfg.Log("mark: started a fixer session at " + markDir + " in " + checkout + " (claude pid " + p.Id + ")");
+                return true;
+            } catch (Exception ex) { Cfg.Warn("mark: cannot start a fixer session (claude " + args + "): " + ex.Message); }
+        }
+        return Start();
+    }
+
     // Starts the run without waiting or showing a window; logs what it did. True when it started.
     public static bool Start() {
         var cmd = Command(Environment.GetEnvironmentVariable("DEVKIT_DIR"));
@@ -2074,6 +2128,17 @@ static class MarkFix {
     public static int StartCli(string[] args) {
         if (args.Length != 1) return 254;
         return Start() ? 0 : 1;
+    }
+
+    // `TvShell.exe mark-fix-session <devkit dir> <mark dir>`: prints Checkout and SessionArgs on two
+    // lines and exits 0, 1 when either is null; 254 on bad arguments.
+    public static int SessionCli(string[] args) {
+        if (args.Length != 3) return 254;
+        var checkout = Checkout(args[1]); var session = SessionArgs(args[2]);
+        if (checkout == null || session == null) return 1;
+        Console.WriteLine(checkout);
+        Console.WriteLine(session);
+        return 0;
     }
 
     // `TvShell.exe mark-fix <devkit dir>`: prints Command's program and arguments on two lines and
@@ -2613,6 +2678,7 @@ static class Program {
         if (mode == "tile-order") return TileOrder.Cli(args);
         if (mode == "mark-fix") return MarkFix.Cli(args);
         if (mode == "mark-fix-start") return MarkFix.StartCli(args);
+        if (mode == "mark-fix-session") return MarkFix.SessionCli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "tile-order-notice") return TileOrder.NoticeCli(args);
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
@@ -4298,7 +4364,7 @@ class Helper : Form {
                 var dest = Mark.Now(Mark.Dir, Shots.Dir, Mark.ShotsKept, Mark.Tail, why,
                     new[] { Trace.Old, Trace.Current, Cfg.LogFile, Cfg.KodiLog }, tvNow == null ? Rectangle.Empty : tvNow.Bounds);
                 Cfg.Error("problem marked on the TV (" + why + "): the screenshots and the last of the trace and logs are in " + dest);
-                MarkFix.Start();
+                MarkFix.Start(dest);
                 // The cue: a chime, and the banner where the person is - the TV for the
                 // controller, the desk for the tray menu.
                 if (!Cue.Sound(Cue.Chime)) Cfg.Warn("mark taken, but its chime could not play (" + Cue.Chime + ")");

@@ -1,6 +1,6 @@
-"""A mark starts devkit's health check at once, so a fixer is sent without waiting (``MarkFix``).
+"""A mark starts its fixer session at once (``MarkFix``), and devkit's health check when it cannot.
 
-The mark's ERROR used to wait for devkit's next half-hourly fire. The command is
+The session's checkout and arguments are checked through ``mark-fix-session``. The fallback's command is
 checked through ``mark-fix <devkit dir>``, and the start through ``mark-fix-start`` against a
 stand-in devkit whose ``scripts/e2e-pass.py`` writes down the arguments it was given.
 """
@@ -20,7 +20,56 @@ COVERS = (
     "MarkFix.StartCli",
     "mode:mark-fix",
     "mode:mark-fix-start",
+    "MarkFix.Checkout",
+    "MarkFix.Prompt",
+    "MarkFix.SessionArgs",
+    "MarkFix.SessionCli",
+    "mode:mark-fix-session",
 )
+
+MARK = r"C:\Users\x\AppData\Local\TvShell\marks\20261211-164215"
+
+
+def session(exe, devkit: str, mark: str) -> subprocess.CompletedProcess[str]:
+    return run(exe, "mark-fix-session", devkit, mark)
+
+
+def test_a_mark_starts_its_fixer_session_itself(exe):
+    # Regression (2026-12-11 16:40, 16:42): the marks waited on devkit's fix pass, held behind its
+    # own harness work, and no fixer had gone 15 minutes later. The mark starts the session now.
+    done = session(exe, r"C:\dev\devkit", MARK)
+    assert done.returncode == 0
+    checkout, arguments = done.stdout.splitlines()
+    assert checkout == r"C:\dev\tvshell"
+    assert arguments.startswith("--bg --worktree mark-20261211-164215 ")
+    assert '--name "tvshell mark 20261211-164215"' in arguments
+    # unattended: no MCP servers, nobody to answer a question; the prompt follows `--`
+    assert "--strict-mcp-config" in arguments
+    assert "--disallowedTools AskUserQuestion -- " in arguments
+    prompt = arguments.split(" -- ", 1)[1]
+    assert prompt.startswith('"You are a fixer session, dispatched by the fix pass')
+    assert prompt.endswith('"')
+    assert MARK in prompt
+    assert "resolved.txt" in prompt
+    assert "--no-drill" in prompt
+    # one argument: no quote inside it
+    assert prompt[1:-1].count('"') == 0
+
+
+def test_a_trailing_slash_on_either_path_changes_nothing(exe):
+    plain = session(exe, r"C:\dev\devkit", MARK).stdout
+    assert session(exe, "C:\\dev\\devkit\\", MARK + "\\").stdout.splitlines()[0] == plain.splitlines()[0]
+    assert "mark-20261211-164215 " in session(exe, r"C:\dev\devkit", MARK + "\\").stdout
+
+
+@pytest.mark.parametrize(("devkit", "mark"), [("", MARK), ("   ", MARK), (r"C:\dev\devkit", "")])
+def test_no_devkit_or_no_mark_no_session(exe, devkit, mark):
+    assert session(exe, devkit, mark).returncode == 1
+
+
+@pytest.mark.parametrize("args", [(), ("a",), ("a", "b", "c")])
+def test_mark_fix_session_usage(exe, args):
+    assert run(exe, "mark-fix-session", *args).returncode == USAGE
 
 USAGE = 254
 

@@ -232,11 +232,12 @@ screenshots before changing the helper**; a fix from tvshell.log alone is a gues
 problem on the TV now" in the tray, copies a screenshot, the last screenshots and the tails
 of the trace, this log and Kodi's to `marks/<time>/`, which nothing prunes, and logs an
 ERROR naming that folder. A taken mark plays Windows' `tada.wav` and shows a green banner
-for four seconds (`Cue`): on the TV, or on the desk for the tray. Start a fix there. A mark
-also starts devkit's half-hourly fire at once (`MarkFix`, `e2e-pass.py run --due` through
-`$DEVKIT_DIR`; not `run --no-wait tvshell`, which runs only the test tier and never reads
-health), so the health check goes red on its ERROR and devkit's fix trigger
-sends a fixer within minutes, instead of after the PC next sits idle. **A mark stays red
+for four seconds (`Cue`): on the TV, or on the desk for the tray. Start a fix there. **A mark
+starts its fixer itself, at once** (`MarkFix.Start`): `claude --bg --worktree mark-<time>` in the
+tvshell checkout beside `$DEVKIT_DIR`, told the mark's folder. Waiting on devkit's fix pass left
+two marks unfixed for 15 minutes on 2026-12-11, behind the pass's own harness work, and the owner
+wants a mark fixed now. Only when that session cannot start does the mark fall back to devkit's
+half-hourly fire (`e2e-pass.py run --due`), whose health check goes red on the ERROR. **A mark stays red
 until a fixer resolves it**: the health check reports every mark of the last 24 hours with
 no `marks/<time>/resolved.txt` as one `health::mark::helper/marks` finding, whatever was
 deployed since (a deploy once cut a pending mark out of the window and no fixer went). A
