@@ -41,7 +41,7 @@ def test_the_chain_brings_quiet_and_loud_within_the_owners_16_db():
     # Regression: the -40 and -3 dBFS steps came out 37 dB apart. ReaXcomp presses only
     # some bands and LoudMax only the peaks, so a steady loud tone was not brought down.
     assert leveller(speaker.section(LIVE_20261211) or "") is None
-    found = leveller(speaker.CHAIN)
+    found = leveller(speaker.LEVELLER)
     assert found, "no broadband leveller in the speaker's chain"
     threshold, ratio = found
     # After the tone EQ and ReaXcomp the quiet step reaches ReaComp at -48 dBFS peak,
@@ -51,9 +51,31 @@ def test_the_chain_brings_quiet_and_loud_within_the_owners_16_db():
 
 def test_the_chain_ends_on_the_ceiling():
     # The makeup gain lifts the compressor's attack transient past 0 dBFS without it.
-    last = speaker.CHAIN.splitlines()[-1]
+    last = speaker.LEVELLER.splitlines()[-1]
     assert "LoudMax64.dll" in last
-    assert "Preamp: 28 dB" in speaker.CHAIN
+    assert "Preamp: 28 dB" in speaker.LEVELLER
+
+
+def test_the_section_is_the_tone_then_the_switchable_leveller():
+    lines = speaker.CHAIN.splitlines()
+    assert lines[-1] == f"Include: {speaker.INCLUDE}"
+    assert "Filter: ON LSC Fc 150 Hz Gain -6 dB" in lines
+    assert "VSTPlugin" not in speaker.CHAIN, "the leveller lives in the include, so it can be off"
+
+
+@pytest.mark.parametrize(
+    ("include", "off"),
+    [
+        (None, False),  # never switched: on
+        ("# Leveller off (TvShell tray). On: the text of tvshell-leveller.on.txt.\r\n", True),
+        ("\n  # off\n\n", True),
+        ("", True),
+        (speaker.LEVELLER, False),
+        ("Preamp: 18 dB\n", False),  # an older chain is still on
+    ],
+)
+def test_switched_off(include, off):
+    assert speaker.switched_off(include) is off
 
 
 @pytest.mark.parametrize(("db", "value"), [(-40, 0.01), (-20, 0.1), (0, 1.0), (-45, 0.0056)])
@@ -125,8 +147,33 @@ def test_ensure_writes_once_with_windows_line_endings(tmp_path):
     assert b"\r\r" not in raw
     assert b"\n" not in raw.replace(b"\r\n", b"")
     assert speaker.section(config.read_text(encoding="utf-8")) == speaker.CHAIN
+    for name in (speaker.LEVELLER_ON, speaker.INCLUDE):
+        written = (tmp_path / name).read_bytes()
+        assert written == (speaker.LEVELLER + "\n").replace("\n", "\r\n").encode(), name
     assert speaker.ensure(config) is False
     assert config.read_bytes() == raw
+
+
+def test_ensure_keeps_the_leveller_off_when_the_owner_switched_it_off(tmp_path):
+    # The tray icon writes a comment into the include; a deploy must not turn it back on.
+    config = tmp_path / "config.txt"
+    config.write_text(LIVE_20261211, encoding="utf-8")
+    speaker.ensure(config)
+    off = "# Leveller off (TvShell tray). On: the text of tvshell-leveller.on.txt.\r\n"
+    (tmp_path / speaker.INCLUDE).write_bytes(off.encode())
+    assert speaker.ensure(config) is False
+    assert (tmp_path / speaker.INCLUDE).read_bytes() == off.encode()
+
+
+def test_ensure_refreshes_a_leveller_left_on(tmp_path):
+    # On with an older chain: the deploy's chain replaces it, in both files.
+    config = tmp_path / "config.txt"
+    config.write_text(LIVE_20261211, encoding="utf-8")
+    (tmp_path / speaker.LEVELLER_ON).write_text("Preamp: 18 dB\n", encoding="utf-8")
+    (tmp_path / speaker.INCLUDE).write_text("Preamp: 18 dB\n", encoding="utf-8")
+    assert speaker.ensure(config) is True
+    for name in (speaker.LEVELLER_ON, speaker.INCLUDE):
+        assert (tmp_path / name).read_text(encoding="utf-8") == speaker.LEVELLER + "\n"
 
 
 def test_ensure_without_equalizer_apo(tmp_path):
