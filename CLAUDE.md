@@ -220,6 +220,17 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   so the cause is unknown; if it recurs, replace standby with brightness 0 and a black
   window, which never changes the monitor's power state.
 
+- **The speakers' sound leveller has a tray icon of its own** (`SoundLeveller`). On Pluto,
+  music played far louder than dialogue: the dialogue is muffled and the music bright,
+  16-17 dB apart at 1-8 kHz (2026-12-11). Single-band compressors did not help, since they
+  judged speech by its peaks and its total energy; a multiband compressor (ReaXcomp, its
+  state as `ChunkData` because it ignores named parameters) in Equalizer APO pressing the
+  1-8 kHz band hard did: 7.4 LU apart to 1.5, measured on 12 minutes of real Pluto audio.
+  That setup belongs to the PC, not the repository: Equalizer APO's `config.txt` includes
+  `tvshell-leveller.txt`, which the icon fills with `tvshell-leveller.on.txt`'s text or a
+  comment. No `.on.txt`, no icon. Judge a change to it on recorded Kodi audio, not test tones:
+  the first compressor passed on tones and changed nothing the owner could hear.
+
 It also re-applies two patches to third-party Kodi add-ons on every start, because an
 add-on update overwrites them (`EnsureAddonPatches`): SlyGuy's bandwidth cap accepting
 decimals, and a browser User-Agent for CBC Radio, whose server stalls Python's default
