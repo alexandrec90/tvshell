@@ -102,7 +102,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 - **The TV and the desk are separate seats.** Windows has one focused window, so each
   side takes it back when its own input is used: a controller press focuses the TV, a
   physical key focuses the last desk window (a low-level keyboard hook holds that first
-  key back so it never types on the TV), and the mouse is confined to the desk. Keys
+  key back so it never types on the TV), and the mouse is confined to the desk, with no
+  exception for the game: let it keep the mouse while focused on the TV and it clipped the
+  cursor to its own window there, leaving both Dells out of reach (2026-12-11). Keys
   Steam Input injects for the controller never count. Nothing automatic (a TV app
   covered, Big Picture restarted) takes focus while the desk has it. Steam switches the
   controller's report format as focus moves, so a press is only ever read against the
