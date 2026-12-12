@@ -1657,13 +1657,18 @@ static class Trace {
 // every deploy started the helper below normal, and it stayed so until the next sign-in. With
 // the game, Kodi and Chrome busy, Windows then gave it no CPU for seconds at a time. On
 // 2026-12-10 that froze every thread in it (the stall watchdog's own included) for 5 to 49 s,
-// in whatever step it was in, and the controller did nothing on the TV meanwhile. Normal, not
-// higher: that is what sign-in gives it, and it must not take time from the game.
+// in whatever step it was in, and the controller did nothing on the TV meanwhile. Normal was not
+// enough: on 2026-12-12 at 16:39, with the game in front on the desk, the helper at normal froze
+// 11.7 s and then 15 s, its watchdog thread too, with 0.0 s of CPU and 4 page faults across the
+// second hold, and a focus change reached it 13 s late. Few faults and no CPU is starvation: the
+// foreground game's threads, which Windows boosts, outranked it. So above normal, from whatever
+// it started at. The helper uses almost no CPU, so this costs the game nothing measurable; it
+// only lets the helper run at once when it has something to do.
 static class OwnPriority {
     // Pure: the class to raise `current` to, or null to leave it.
     public static ProcessPriorityClass? Raise(ProcessPriorityClass current) {
-        return current == ProcessPriorityClass.Idle || current == ProcessPriorityClass.BelowNormal
-            ? ProcessPriorityClass.Normal : (ProcessPriorityClass?)null;
+        return current == ProcessPriorityClass.Idle || current == ProcessPriorityClass.BelowNormal || current == ProcessPriorityClass.Normal
+            ? ProcessPriorityClass.AboveNormal : (ProcessPriorityClass?)null;
     }
 
     // Raises this process when Raise says so, and says so. The class it ends at.
@@ -1674,7 +1679,9 @@ static class OwnPriority {
             if (to == null) return was;
             try {
                 me.PriorityClass = to.Value;
-                Cfg.Warn("started at " + was + " priority (inherited from whoever started it; devkit's scheduled jobs run below normal) -> " + to.Value);
+                // Sign-in starts it at normal, so that raise is the story; below normal is worth knowing.
+                if (was == ProcessPriorityClass.Normal) Cfg.Log("priority " + was + " -> " + to.Value);
+                else Cfg.Warn("started at " + was + " priority (inherited from whoever started it; devkit's scheduled jobs run below normal) -> " + to.Value);
             } catch (Exception ex) {
                 Cfg.Error("started at " + was + " priority and could not raise it to " + to.Value + ": " + ex.Message + "; with the game busy the helper can stall for seconds");
             }
@@ -1686,7 +1693,7 @@ static class OwnPriority {
     // `TvShell.exe own-priority plan <class>`: exits 1 when Raise would raise a process at that
     // class (Idle, BelowNormal, Normal, AboveNormal, High, RealTime), 0 when not, 254 for an
     // unknown class. `own-priority ensure`: runs Ensure on this process, prints the class it
-    // ends at and exits 0 when that is Normal or higher, 1 when not.
+    // ends at and exits 0 when that is AboveNormal or higher, 1 when not.
     public static int Cli(string[] args) {
         if (args.Length == 2 && args[1] == "ensure") {
             var now = Ensure();
@@ -1910,11 +1917,14 @@ static class Stall {
     static int reportedGcs;
     static long reportedFaults, reportedCpuMs;
     static Thread watcher;
+    // The Windows thread that entered the step, so the watchdog can say what Windows has it doing.
+    static int heldThread;
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
     public static Was Enter(string s) {
         lock (gate) {
             var was = new Was { Step = step, Since = since };
             Moved(s);
-            step = s; since = Stopwatch.GetTimestamp(); serial++;
+            step = s; since = Stopwatch.GetTimestamp(); serial++; heldThread = GetCurrentThreadId();
             return was;
         }
     }
@@ -1994,6 +2004,31 @@ static class Stall {
         }, IntPtr.Zero);
         return hung.Count == 0 ? "no window is reported hung" : "windows not answering: " + string.Join(", ", hung.Take(8));
     }
+    // Pure: what Windows' scheduler has a thread doing, in the words that name a stall's cause. On
+    // 2026-12-12 the helper froze 15 s with 0.0 s of CPU and 4 page faults, and whether it waited
+    // for the CPU, the disk or another window was read from those numbers. Ready is starvation;
+    // waiting on PageIn or FreePage is the disk; UserRequest or LpcReply is a call into another
+    // process.
+    public static string Scheduling(System.Diagnostics.ThreadState state, ThreadWaitReason reason) {
+        if (state == System.Diagnostics.ThreadState.Ready || state == System.Diagnostics.ThreadState.Standby)
+            return "ready to run and given no CPU (starved)";
+        if (state == System.Diagnostics.ThreadState.Wait) return "waiting (" + reason + ")";
+        if (state == System.Diagnostics.ThreadState.Running) return "running";
+        return state.ToString().ToLowerInvariant();
+    }
+    // What the thread holding the step is doing now, read from Windows; never waits on it.
+    public static string HeldThread() {
+        int id; lock (gate) id = heldThread;
+        try {
+            using (var me = Process.GetCurrentProcess())
+                foreach (ProcessThread t in me.Threads)
+                    if (t.Id == id) {
+                        var state = t.ThreadState;
+                        return "the held thread is " + Scheduling(state, state == System.Diagnostics.ThreadState.Wait ? t.WaitReason : ThreadWaitReason.Unknown);
+                    }
+            return "the held thread is gone";
+        } catch (Exception ex) { return "the held thread's state is unreadable (" + ex.Message + ")"; }
+    }
     public static void Start(Action<string> sink) {
         if (watcher != null) return;
         watcher = new Thread(() => {
@@ -2001,7 +2036,7 @@ static class Stall {
                 Thread.Sleep(250);
                 try {
                     var end = TakeMoved(); if (end != null) sink(end + "; " + Memory());
-                    var line = Check(); if (line != null) sink(line + "; " + Hung() + "; " + Memory());
+                    var line = Check(); if (line != null) sink(line + "; " + HeldThread() + "; " + Hung() + "; " + Memory());
                 } catch { }
             }
         }) { IsBackground = true, Name = "stall watch" };
@@ -2014,8 +2049,13 @@ static class Stall {
     // step's end was not traced with how long it was held and what came next; 8: an end was
     // traced for a step never reported held, twice, or while the thread was still in it; 9: the
     // watchdog thread did not trace a held step's end with the free memory; 10: a held step's end
-    // did not say the page faults and CPU time the helper had while it was held.
+    // did not say the page faults and CPU time the helper had while it was held; 11: a held step
+    // was traced without what Windows had the held thread doing (sleeping: ExecutionDelay); 12:
+    // Scheduling named a starved, paging or running thread wrongly.
     public static int Cli() {
+        if (!Scheduling(System.Diagnostics.ThreadState.Ready, ThreadWaitReason.Unknown).Contains("starved")
+            || Scheduling(System.Diagnostics.ThreadState.Wait, ThreadWaitReason.PageIn) != "waiting (PageIn)"
+            || Scheduling(System.Diagnostics.ThreadState.Running, ThreadWaitReason.Unknown) != "running") return 12;
         LimitMs = 300;
         var outer = Enter("a test step");
         if (Check() != null) return 1;
@@ -2044,6 +2084,7 @@ static class Stall {
         Thread.Sleep(1200);
         string[] seen; lock (lines) seen = lines.ToArray();
         if (!seen.Any(l => l.Contains("has been in a watched step") && l.Contains("hung") && l.Contains("MB free"))) return 6;
+        if (!seen.Any(l => l.Contains("has been in a watched step") && l.Contains("the held thread is waiting (ExecutionDelay)"))) return 11;
         if (seen.Any(l => l.Contains("was in a watched step"))) return 8;
         Leave(held);
         Thread.Sleep(600);
@@ -2384,6 +2425,9 @@ static class MarkFix {
         else {
             try {
                 var p = Process.Start(new ProcessStartInfo("claude", args) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = checkout });
+                // It inherits the helper's above-normal class (OwnPriority); a fixer's builds and
+                // tests must not take time from the game.
+                try { p.PriorityClass = ProcessPriorityClass.Normal; } catch { }
                 Cfg.Log("mark: started a fixer session at " + markDir + " in " + checkout + " (claude pid " + p.Id + ")");
                 return true;
             } catch (Exception ex) { Cfg.Warn("mark: cannot start a fixer session (claude " + args + "): " + ex.Message); }
@@ -2397,6 +2441,7 @@ static class MarkFix {
         if (cmd == null) { Cfg.Warn("mark: DEVKIT_DIR is not set, so no fixer is sent now; the scheduled run will see it"); return false; }
         try {
             var p = Process.Start(new ProcessStartInfo(cmd[0], cmd[1]) { UseShellExecute = false, CreateNoWindow = true });
+            try { p.PriorityClass = ProcessPriorityClass.Normal; } catch { }   // not the helper's above normal
             Cfg.Log("mark: started devkit's health check for " + Project + " (pid " + p.Id + "), which sends a fixer at the mark");
             return true;
         } catch (Exception ex) { Cfg.Warn("mark: cannot start devkit's health check (" + cmd[0] + " " + cmd[1] + "): " + ex.Message); return false; }
