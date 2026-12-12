@@ -79,7 +79,9 @@ def report(path: Path) -> int:
     samples, rate = left_channel(path)
     levels = step_levels(samples, rate)
     for step, level in enumerate(levels):
-        print(f"step {step} in {STEPS_DBFS[step] if step < len(STEPS_DBFS) else '?'}: {level:6.1f} dBFS")
+        print(
+            f"step {step} in {STEPS_DBFS[step] if step < len(STEPS_DBFS) else '?'}: {level:6.1f} dBFS"
+        )
     if len(levels) <= LOUD:
         print(f"{path}: {len(levels)} steps, not the {len(STEPS_DBFS)} made", file=sys.stderr)
         return 1
