@@ -112,7 +112,17 @@ def test_the_icon_shows_the_state(exe, state, expected):
 
 @pytest.mark.parametrize(
     "args",
-    [[], ["state"], ["toggle"], ["set", "x"], ["set", "x", "maybe"], ["icon"], ["icon", "x"], ["is-on", "a"], ["flip", "x"]],
+    [
+        [],
+        ["state"],
+        ["toggle"],
+        ["set", "x"],
+        ["set", "x", "maybe"],
+        ["icon"],
+        ["icon", "x"],
+        ["is-on", "a"],
+        ["flip", "x"],
+    ],
 )
 def test_bad_arguments_are_an_error(exe, args):
     assert leveller(exe, *args) == BAD
