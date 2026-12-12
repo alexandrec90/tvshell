@@ -3838,9 +3838,10 @@ class Helper : Form {
     IntPtr gameHwnd = IntPtr.Zero;   // refreshed every second by Tick
     void KeepMouseOnDesk() {
         if (!lockMouse) return;
-        // A game's controller mode can drive the real mouse (an on-screen cursor) inside its own
-        // window, so while the game is on the TV and focused, let it manage the mouse.
-        if (gameHwnd != IntPtr.Zero && gameScreen == "tv" && N.GetForegroundWindow() == gameHwnd) return;
+        // No exception for the game. It used to keep the mouse while it was on the TV and focused,
+        // and clipped the cursor to its own window there: on 2026-12-11 the owner could not reach
+        // either Dell with the mouse. The mouse is the desk's, wherever the game is
+        // (tests/test_mouse_on_desk.py holds this method to it).
         var d = DeskArea.Bounds();
         if (d.IsEmpty) d = Desk().Bounds;
         N.RECT cur; N.GetClipCursor(out cur);
