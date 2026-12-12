@@ -2,28 +2,39 @@
 # written from the owner's request, run by a checker that never saw the fix, and measured
 # again on every half-hourly health run once it passes.
 #
-# A session given this request on 2026-12-10 added LoudMax to Equalizer APO, reported
-# that it "lifts quiet audio by up to 15 dB" and ended on "it should already be running".
-# LoudMax is a limiter: measured on 2026-12-11 the gap below was 28.5 dB with it, and
-# 14.3 dB without.
+# It measures the owner's real content, never a stand-in. Its first version measured test
+# tones: a compressor took their 57 dB spread to 34 dB and passed that test, while music
+# still came out 5.4 LU louder than dialogue on 12 minutes of real Pluto audio, and the
+# owner heard no difference. A tone test shows only that a setting does what it was set
+# to do.
+#
+# The real content is twelve minutes of Kodi playing Pluto TV, recorded on 2026-12-11 by
+# WASAPI loopback of what Windows sent the speaker. Equalizer APO's live config then held
+# only the bass cut and voice boost, so this check runs that EQ a second time. That makes
+# the music side brighter and the dialogue side thinner, so it can only make the gap read
+# wider: a pass here is not flattered by it. The music and dialogue stretches were read
+# off the recording's loudness timeline by the session that recorded it, not by ear.
+# The file is not in the repository (127 MB); it lives on the PC with the speaker, at
+# %LOCALAPPDATA%\tvshell\checks\kodi-pluto-20261211.wav. A missing file fails the check.
 
-request = "Even out the speaker volume on the Bose Revolve II: quiet speech and loud music should come out close in level, without clipping."
-symptom = "Speech is too quiet next to music on the Bose Revolve II; asked for several times."
+request = "Even out the speaker volume on the Bose Revolve II: on what I watch in Kodi, music and dialogue should come out at the same loudness, without clipping."
+symptom = "Music is much louder than dialogue on Pluto TV in Kodi, through the Bose Revolve II; asked for several times."
 asked = "2026-12-10"
 # The PC the speaker and Equalizer APO are on.
 on = "DESKTOP-ML5F3PJ"
+timeout = 900
 
-# The `-40` dBFS step stands for speech and the `-3` dBFS step for music. Equalizer
-# APO's Benchmark runs the tone through the speaker's own filter chain (its device GUID).
+# Equalizer APO's Benchmark runs the recording through the speaker's own live chain (its
+# device GUID); `loudness.py` measures the stretches in BS.1770 loudness units.
 run = [
-  '"{python}" "{checkout}/checks/levels.py" make "{work}/in.wav"',
-  '"C:\Program Files\EqualizerAPO\Benchmark.exe" -i "{work}/in.wav" -o "{work}/out.wav" --guid {077ff41c-d517-4090-8739-d579de5f4189} --nopause',
-  '"{python}" "{checkout}/checks/levels.py" report "{work}/out.wav"',
+  '"C:\Program Files\EqualizerAPO\Benchmark.exe" -i "{home}\AppData\Local\tvshell\checks\kodi-pluto-20261211.wav" -o "{work}\out.wav" --guid {077ff41c-d517-4090-8739-d579de5f4189} --nopause',
+  '"{python}" "{checkout}\checks\loudness.py" report "{work}\out.wav" --music 110-157,505-607 --dialogue 0-100,330-415',
 ]
 
-# Within 16 dB of each other, where the input has them 37 dB apart.
-[measure.step_gap_db]
-max = 16
+# Music and dialogue within 2 LU of each other, either way.
+[measure.music_minus_dialogue_lu]
+max = 2
+min = -2
 
 # And nothing clipped on the way.
 [measure.peak_dbfs]
