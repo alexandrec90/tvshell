@@ -41,7 +41,7 @@ is the fallback.
 
 **The speaker's sound is the repository's too** (`tvshell/speaker.py`): the Bose Revolve
 II's section of Equalizer APO's `config.txt` is `speaker.CHAIN`, and every deploy writes
-it, with the leveller the tray switches beside it (`SoundLeveller` below). Its broadband ReaComp is what brings quiet speech and loud music close in level
+it, with the two compressors the tray switches beside it (`SoundLeveller` below). Its broadband ReaComp is what brings quiet speech and loud music close in level
 (`checks/speaker-levels.toml`); hand edits had replaced the chain, and a limiter added in
 its place widened the gap. Change the chain there, never in `config.txt`.
 
@@ -220,11 +220,12 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   so the cause is unknown; if it recurs, replace standby with brightness 0 and a black
   window, which never changes the monitor's power state.
 
-- **The speaker's leveller has a tray icon of its own** (`SoundLeveller`), which the owner
-  uses to switch it on and off. The speaker's section (`speaker.CHAIN`) is the tone EQ and
-  `Include: tvshell-leveller.txt`; on, that file holds `speaker.LEVELLER` (which each deploy
-  writes to `tvshell-leveller.on.txt`), off a comment, and a deploy never turns it back on.
-  No `.on.txt`, no icon. On Pluto the dialogue is muffled and the music bright, 16-17 dB
+- **The speaker's two compressors each have a tray icon** (`SoundLeveller.Multiband`, blue,
+  and `.Leveller`, green), which the owner uses to switch each on and off on its own. The
+  speaker's section (`speaker.CHAIN`) is the tone EQ, `Include: tvshell-multiband.txt` and
+  `Include: tvshell-leveller.txt`; on, each holds its text (`speaker.MULTIBAND`,
+  `speaker.LEVELLER`, which each deploy writes to its `.on.txt`), off a comment, and a deploy
+  never turns either back on. No `.on.txt`, no icon. On Pluto the dialogue is muffled and the music bright, 16-17 dB
   apart at 1-8 kHz (2026-12-11), so single-band compressors, judging speech by its peaks
   and total energy, changed nothing the owner could hear although they passed on test
   tones; ReaXcomp pressing 1-8 kHz did. Judge any change on the recorded Kodi audio.

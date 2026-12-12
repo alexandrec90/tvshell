@@ -1744,18 +1744,35 @@ static class WorkingSetFloor {
     }
 }
 
-// The speaker's sound leveller, switched from a tray icon of its own (a speaker: green with waves
-// on, grey and struck through off; a left click toggles). On Pluto, music played far louder than
-// dialogue: the dialogue is muffled and the music bright, 16-17 dB apart at 1-8 kHz (2026-12-11).
-// The leveller is tvshell/speaker.py's LEVELLER: the speaker's section of Equalizer APO's
-// config.txt includes Include, which holds OnFile's text when on and a comment when off, and every
-// deploy writes OnFile. Equalizer APO reloads its config when a file in it changes, so the switch
-// takes effect at once. Without OnFile (no Equalizer APO, or no deploy yet) there is no icon.
-static class SoundLeveller {
-    public const string Include = "tvshell-leveller.txt", OnFile = "tvshell-leveller.on.txt";
-    public const string OffText = "# Leveller off (TvShell tray). On: the text of tvshell-leveller.on.txt.\r\n";
+// The speaker's two compressors, each switched from a tray icon of its own (a speaker: coloured
+// with waves on, grey and struck through off; a left click toggles). On Pluto, music played far
+// louder than dialogue: the dialogue is muffled and the music bright, 16-17 dB apart at 1-8 kHz
+// (2026-12-11). Multiband is tvshell/speaker.py's MULTIBAND (ReaXcomp pressing 1-8 kHz, blue),
+// Leveller its LEVELLER (broadband ReaComp, makeup gain and a ceiling, green); the owner asked to
+// switch each on its own. The speaker's section of Equalizer APO's config.txt includes each one's
+// Include, which holds its OnFile's text when on and a comment when off, and every deploy writes
+// the OnFiles. Equalizer APO reloads its config when a file in it changes, so a switch takes
+// effect at once. Without its OnFile (no Equalizer APO, or no deploy yet) a switch has no icon.
+sealed class SoundLeveller {
+    public static readonly SoundLeveller Multiband = new SoundLeveller(
+        "multiband", "Tame bright music (multiband)", Color.FromArgb(70, 150, 240));
+    public static readonly SoundLeveller Leveller = new SoundLeveller(
+        "leveller", "Even out the sound (leveller)", Color.FromArgb(60, 200, 90));
     public static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EqualizerAPO", "config");
+
+    public readonly string Name, Label, Include, OnFile, OffText;
+    public readonly Color OnColour;
+    SoundLeveller(string name, string label, Color onColour) {
+        Name = name; Label = label; OnColour = onColour;
+        Include = "tvshell-" + name + ".txt"; OnFile = "tvshell-" + name + ".on.txt";
+        OffText = "# " + name + " off (TvShell tray). On: the text of " + OnFile + ".\r\n";
+    }
+
+    // The switch a mode names: `leveller` or `multiband`; null for anything else.
+    public static SoundLeveller Named(string mode) {
+        return mode == Leveller.Name ? Leveller : mode == Multiband.Name ? Multiband : null;
+    }
 
     // Pure: on when the include file holds the leveller's text, line endings and edge space aside.
     public static bool IsOn(string include, string on) {
@@ -1764,7 +1781,7 @@ static class SoundLeveller {
     }
 
     // On, off, or null when this PC has no leveller (no OnFile, or no reading it).
-    public static bool? State(string dir) {
+    public bool? State(string dir) {
         try {
             var on = Path.Combine(dir, OnFile);
             if (!File.Exists(on)) return null;
@@ -1774,37 +1791,37 @@ static class SoundLeveller {
     }
 
     // Writes the include for on or off and reads it back; true when the file now says so.
-    public static bool Set(string dir, bool on) {
+    public bool Set(string dir, bool on) {
         try {
             File.WriteAllText(Path.Combine(dir, Include), on ? File.ReadAllText(Path.Combine(dir, OnFile)) : OffText);
         } catch (Exception ex) {
-            Cfg.Warn("sound leveller: cannot write " + Path.Combine(dir, Include) + ": " + ex.Message);
+            Cfg.Warn("sound " + Name + ": cannot write " + Path.Combine(dir, Include) + ": " + ex.Message);
             return false;
         }
         return State(dir) == on;
     }
 
     // Flips it; the state now, or null when there is no leveller or the write did not take.
-    public static bool? Toggle(string dir) {
+    public bool? Toggle(string dir) {
         var now = State(dir);
         if (now == null) return null;
         bool want = !now.Value;
         if (!Set(dir, want)) return null;
-        Cfg.Log("sound leveller -> " + (want ? "on" : "off") + " (tray)");
+        Cfg.Log("sound " + Name + " -> " + (want ? "on" : "off") + " (tray)");
         return want;
     }
 
-    public static string Tip(bool on) {
-        return "Even out the sound: " + (on ? "ON (click to turn off)" : "OFF (click to turn on)");
+    public string Tip(bool on) {
+        return Label + ": " + (on ? "ON (click to turn off)" : "OFF (click to turn on)");
     }
 
-    // The tray glyph: a speaker, green with sound waves when on, grey and struck through when off.
-    public static Bitmap Glyph(bool on) {
+    // The tray glyph: a speaker, in OnColour with sound waves when on, grey and struck through when off.
+    public Bitmap Glyph(bool on) {
         var bmp = new Bitmap(32, 32);
         using (var g = Graphics.FromImage(bmp)) {
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             g.Clear(Color.Transparent);
-            var colour = on ? Color.FromArgb(60, 200, 90) : Color.FromArgb(150, 150, 150);
+            var colour = on ? OnColour : Color.FromArgb(150, 150, 150);
             using (var fill = new SolidBrush(colour))
             using (var pen = new Pen(colour, 3f)) {
                 g.FillRectangle(fill, 3, 11, 7, 10);
@@ -1820,7 +1837,7 @@ static class SoundLeveller {
         return bmp;
     }
 
-    public static Icon TrayIcon(bool on) {
+    public Icon TrayIcon(bool on) {
         using (var bmp = Glyph(on)) {
             IntPtr h = bmp.GetHicon();
             // Clone so the icon owns its own copy; the HICON from GetHicon is never freed otherwise.
@@ -1832,24 +1849,29 @@ static class SoundLeveller {
         }
     }
 
-    // `TvShell.exe leveller state <dir>`: exits 1 on, 0 off, 2 when there is no leveller there.
-    // `leveller set <dir> on|off` and `leveller toggle <dir>`: the same codes for the state after.
-    // `leveller is-on <include file> <on file>`: IsOn on those files' text, 1 or 0.
-    // `leveller icon on|off`: 1 when the drawn icon is green and has waves (on), 0 when grey and
-    // struck through (off), 3 when it is neither or the tooltip does not name the state. 254 on
-    // bad arguments.
+    // `TvShell.exe leveller|multiband state <dir>`: exits 1 on, 0 off, 2 when that switch is not
+    // set up there. `... set <dir> on|off` and `... toggle <dir>`: the same codes for the state
+    // after. `... is-on <include file> <on file>`: IsOn on those files' text, 1 or 0.
+    // `... icon on|off`: 1 when the drawn icon is in the switch's own colour and has waves (on),
+    // 0 when grey and struck through (off), 3 when it is neither or the tooltip does not name the
+    // switch and its state. 254 on bad arguments.
     public static int Cli(string[] args) {
+        var sw = args.Length > 0 ? Named(args[0].ToLowerInvariant()) : null;
+        if (sw == null) return 254;
         if (args.Length == 3 && args[1] == "icon" && (args[2] == "on" || args[2] == "off")) {
             bool on = args[2] == "on";
-            if (!Tip(on).Contains(on ? "ON" : "OFF")) return 3;   // the tooltip says the state too
-            using (var ico = TrayIcon(on))
+            var tip = sw.Tip(on);   // the tooltip says which switch and its state too
+            if (!tip.StartsWith(sw.Label) || !tip.Contains(on ? "ON" : "OFF")) return 3;
+            Func<Color, bool> own = c => c.A > 100 && Math.Abs(c.R - sw.OnColour.R) < 40
+                && Math.Abs(c.G - sw.OnColour.G) < 40 && Math.Abs(c.B - sw.OnColour.B) < 40;
+            using (var ico = sw.TrayIcon(on))
             using (var bmp = ico.ToBitmap()) {
                 // the speaker's cone, the outer wave's right edge, and the slash between the waves
                 Color body = bmp.GetPixel(14, 16), wave = bmp.GetPixel(29, 16), slash = bmp.GetPixel(26, 17);
-                bool green = body.G > 150 && body.R < 120, grey = Math.Abs(body.R - body.G) < 10 && body.R > 100;
-                bool waves = wave.A > 100 && wave.G > 150, struck = slash.A > 100 && slash.R > 180 && slash.G < 120;
-                if (green && waves && !struck) return 1;
-                if (grey && struck && !waves) return 0;
+                bool grey = Math.Abs(body.R - body.G) < 10 && Math.Abs(body.G - body.B) < 10 && body.R > 100;
+                bool struck = slash.A > 100 && slash.R > 180 && slash.G < 120;
+                if (own(body) && own(wave) && !struck) return 1;
+                if (grey && struck && !own(wave)) return 0;
                 return 3;
             }
         }
@@ -1857,11 +1879,11 @@ static class SoundLeveller {
             try { return IsOn(File.ReadAllText(args[2]), File.ReadAllText(args[3])) ? 1 : 0; } catch { return 254; }
         }
         bool? state;
-        if (args.Length == 3 && args[1] == "state") state = State(args[2]);
-        else if (args.Length == 3 && args[1] == "toggle") state = Toggle(args[2]) ?? State(args[2]);
+        if (args.Length == 3 && args[1] == "state") state = sw.State(args[2]);
+        else if (args.Length == 3 && args[1] == "toggle") state = sw.Toggle(args[2]) ?? sw.State(args[2]);
         else if (args.Length == 4 && args[1] == "set" && (args[3] == "on" || args[3] == "off")) {
-            if (State(args[2]) != null) Set(args[2], args[3] == "on");
-            state = State(args[2]);
+            if (sw.State(args[2]) != null) sw.Set(args[2], args[3] == "on");
+            state = sw.State(args[2]);
         } else return 254;
         return state == null ? 2 : state.Value ? 1 : 0;
     }
@@ -2904,7 +2926,7 @@ static class Program {
         if (mode == "warm") return Warm.Cli();
         if (mode == "own-priority") return OwnPriority.Cli(args);
         if (mode == "working-set-floor") return WorkingSetFloor.Cli(args);
-        if (mode == "leveller") return SoundLeveller.Cli(args);
+        if (mode == "leveller" || mode == "multiband") return SoundLeveller.Cli(args);
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -3746,7 +3768,8 @@ static class WebAppLauncher {
 }
 
 class Helper : Form {
-    NotifyIcon tray, levellerTray;
+    NotifyIcon tray;
+    readonly List<NotifyIcon> soundTrays = new List<NotifyIcon>();
     System.Windows.Forms.Timer timer;
     ToolStripMenuItem miTv, miDesk, miBp, miMouse, miDeskWin;
     bool keepBp = true, lockMouse = true, keepDeskOffTv = true;
@@ -3788,30 +3811,34 @@ class Helper : Form {
         try { ico = DrawTrayIcon(); } catch { }
         var tip = Game.Configured ? "TvShell (Ctrl+Alt+T: move the game)" : "TvShell";
         tray = new NotifyIcon { Icon = ico, Text = tip, ContextMenuStrip = menu, Visible = true };
-        // The sound leveller's own icon (SoundLeveller), only on a PC set up for it. Its look is
+        // Each sound switch's own icon (SoundLeveller), only on a PC set up for it. Its look is
         // read from the file each time it is shown, so an edit by hand is not contradicted.
-        var leveller = SoundLeveller.State(SoundLeveller.Dir);
-        if (leveller != null) {
+        foreach (var sw in new[] { SoundLeveller.Multiband, SoundLeveller.Leveller }) {
+            var first = sw.State(SoundLeveller.Dir);
+            if (first == null) continue;
+            var icon = new NotifyIcon { Visible = false };
             Action<bool> show = on => {
-                var old = levellerTray.Icon;
-                levellerTray.Icon = SoundLeveller.TrayIcon(on); levellerTray.Text = SoundLeveller.Tip(on);
+                var old = icon.Icon;
+                icon.Icon = sw.TrayIcon(on); icon.Text = sw.Tip(on);
                 if (old != null) old.Dispose();
             };
             Action flip = () => {
-                var now = SoundLeveller.Toggle(SoundLeveller.Dir) ?? SoundLeveller.State(SoundLeveller.Dir);
+                var now = sw.Toggle(SoundLeveller.Dir) ?? sw.State(SoundLeveller.Dir);
                 if (now != null) show(now.Value);
             };
-            var miLevel = new ToolStripMenuItem("Even out the sound", null, (s, e) => flip());
-            var levelMenu = new ContextMenuStrip();
-            levelMenu.Items.Add(miLevel);
-            levelMenu.Opening += (s, e) => {
-                var now = SoundLeveller.State(SoundLeveller.Dir);
-                miLevel.Checked = now == true;
+            var item = new ToolStripMenuItem(sw.Label, null, (s, e) => flip());
+            var swMenu = new ContextMenuStrip();
+            swMenu.Items.Add(item);
+            swMenu.Opening += (s, e) => {
+                var now = sw.State(SoundLeveller.Dir);
+                item.Checked = now == true;
                 if (now != null) show(now.Value);
             };
-            levellerTray = new NotifyIcon { ContextMenuStrip = levelMenu, Visible = true };
-            show(leveller.Value);
-            levellerTray.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) flip(); };
+            icon.ContextMenuStrip = swMenu;
+            show(first.Value);
+            icon.Visible = true;
+            icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) flip(); };
+            soundTrays.Add(icon);
         }
         CreateHandle(); // the form is never shown, so create its window explicitly for the hotkey
         timer = new System.Windows.Forms.Timer { Interval = 1000 };
@@ -4295,7 +4322,7 @@ class Helper : Form {
         if (DeskBlank.Blanked) { DeskBlank.Power(DeskBlank.PowerOn); DeskBlank.Blanked = false; }   // never leave the desk dark behind us
         var all = new N.RECT { L = -32000, T = -32000, R = 32000, B = 32000 }; N.ClipCursor(ref all);
         tray.Visible = false; tray.Dispose();
-        if (levellerTray != null) { levellerTray.Visible = false; levellerTray.Dispose(); }
+        foreach (var icon in soundTrays) { icon.Visible = false; icon.Dispose(); }
         base.OnFormClosed(e);
         Application.Exit();
     }

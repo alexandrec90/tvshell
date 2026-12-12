@@ -56,11 +56,25 @@ def test_the_chain_ends_on_the_ceiling():
     assert "Preamp: 28 dB" in speaker.LEVELLER
 
 
-def test_the_section_is_the_tone_then_the_switchable_leveller():
+def test_the_section_is_the_tone_then_the_two_switchable_compressors():
     lines = speaker.CHAIN.splitlines()
-    assert lines[-1] == f"Include: {speaker.INCLUDE}"
+    assert lines[-2:] == [f"Include: {speaker.MULTIBAND_INCLUDE}", f"Include: {speaker.INCLUDE}"]
     assert "Filter: ON LSC Fc 150 Hz Gain -6 dB" in lines
-    assert "VSTPlugin" not in speaker.CHAIN, "the leveller lives in the include, so it can be off"
+    assert "VSTPlugin" not in speaker.CHAIN, "the compressors live in the includes, to be off"
+
+
+def test_each_switch_holds_one_compressor():
+    # The owner asked (2026-12-12) to switch the multiband one apart from the leveller.
+    assert "reaxcomp" in speaker.MULTIBAND
+    assert "reacomp-standalone" not in speaker.MULTIBAND
+    assert "reaxcomp" not in speaker.LEVELLER
+    assert [s[0] for s in speaker.SWITCHES] == [speaker.MULTIBAND_INCLUDE, speaker.INCLUDE]
+
+
+@pytest.mark.parametrize("name", ["multiband", "leveller"])
+def test_the_files_are_named_as_the_helper_names_them(name):
+    # SoundLeveller in helper/TvShell.cs reads tvshell-<name>.txt and tvshell-<name>.on.txt.
+    assert (f"tvshell-{name}.txt", f"tvshell-{name}.on.txt") in [s[:2] for s in speaker.SWITCHES]
 
 
 @pytest.mark.parametrize(
@@ -147,9 +161,10 @@ def test_ensure_writes_once_with_windows_line_endings(tmp_path):
     assert b"\r\r" not in raw
     assert b"\n" not in raw.replace(b"\r\n", b"")
     assert speaker.section(config.read_text(encoding="utf-8")) == speaker.CHAIN
-    for name in (speaker.LEVELLER_ON, speaker.INCLUDE):
-        written = (tmp_path / name).read_bytes()
-        assert written == (speaker.LEVELLER + "\n").replace("\n", "\r\n").encode(), name
+    for include, on_file, text in speaker.SWITCHES:
+        for name in (on_file, include):
+            written = (tmp_path / name).read_bytes()
+            assert written == (text + "\n").replace("\n", "\r\n").encode(), name
     assert speaker.ensure(config) is False
     assert config.read_bytes() == raw
 
@@ -163,6 +178,31 @@ def test_ensure_keeps_the_leveller_off_when_the_owner_switched_it_off(tmp_path):
     (tmp_path / speaker.INCLUDE).write_bytes(off.encode())
     assert speaker.ensure(config) is False
     assert (tmp_path / speaker.INCLUDE).read_bytes() == off.encode()
+
+
+def test_ensure_keeps_the_multiband_off_when_the_owner_switched_it_off(tmp_path):
+    config = tmp_path / "config.txt"
+    config.write_text(LIVE_20261211, encoding="utf-8")
+    speaker.ensure(config)
+    off = "# multiband off (TvShell tray). On: the text of tvshell-multiband.on.txt.\r\n"
+    (tmp_path / speaker.MULTIBAND_INCLUDE).write_bytes(off.encode())
+    assert speaker.ensure(config) is False
+    assert (tmp_path / speaker.MULTIBAND_INCLUDE).read_bytes() == off.encode()
+    assert "reacomp" in (tmp_path / speaker.INCLUDE).read_text(encoding="utf-8"), "leveller on"
+
+
+def test_ensure_keeps_the_multiband_off_with_a_leveller_switched_off_before_it_split(tmp_path):
+    # Until 2026-12-12 the multiband compressor was in the leveller's include, and the owner
+    # had switched that off: the first deploy after the split must not turn it back on.
+    config = tmp_path / "config.txt"
+    config.write_text(LIVE_20261211, encoding="utf-8")
+    off = "# Leveller off (TvShell tray). On: the text of tvshell-leveller.on.txt.\r\n"
+    (tmp_path / speaker.INCLUDE).write_bytes(off.encode())
+    assert speaker.ensure(config) is True
+    assert speaker.switched_off((tmp_path / speaker.MULTIBAND_INCLUDE).read_text(encoding="utf-8"))
+    assert (tmp_path / speaker.INCLUDE).read_bytes() == off.encode()
+    on = (tmp_path / speaker.MULTIBAND_ON).read_text(encoding="utf-8")
+    assert on == speaker.MULTIBAND + "\n", "its on text is there for the tray to copy in"
 
 
 def test_ensure_refreshes_a_leveller_left_on(tmp_path):
@@ -216,6 +256,16 @@ def test_main_switch_prints_the_tray_switch_for_the_check(tmp_path, capsys):
     assert capsys.readouterr().out == "on = 1\n"
     (tmp_path / speaker.INCLUDE).write_text("# Leveller off (TvShell tray).\n", encoding="utf-8")
     assert speaker.main(["switch", "--config", str(config)]) == 0
+    assert capsys.readouterr().out == "on = 0\n"
+
+
+def test_switch_reads_off_when_only_the_multiband_is_off(tmp_path, capsys):
+    # The check measures the whole chain, so either compressor off is the owner's choice.
+    config = tmp_path / "config.txt"
+    config.write_text(LIVE_20261211, encoding="utf-8")
+    speaker.ensure(config)
+    (tmp_path / speaker.MULTIBAND_INCLUDE).write_text("# multiband off\n", encoding="utf-8")
+    assert speaker.switch(config) == 0
     assert capsys.readouterr().out == "on = 0\n"
 
 
