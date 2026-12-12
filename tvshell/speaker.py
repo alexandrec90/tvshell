@@ -21,10 +21,11 @@ The chain, in order:
 5. LoudMax as the ceiling: the compressor's attack lets a transient through, and the gain
    would clip it.
 
-Steps 2-5 are :data:`LEVELLER`, which the owner switches from a tray icon of TvShell's
-(``SoundLeveller`` in the helper): the section includes :data:`INCLUDE`, which holds the
-leveller when on and a comment when off. A deploy writes the leveller to
-:data:`LEVELLER_ON`, which the icon copies in, and refreshes :data:`INCLUDE` only while it is
+Step 2 is :data:`MULTIBAND` and steps 3-5 :data:`LEVELLER`, and the owner switches each from
+a tray icon of TvShell's of its own (``SoundLeveller.Multiband`` and ``.Leveller`` in the
+helper; asked for on 2026-12-12). The section includes each one's file (:data:`SWITCHES`),
+which holds its text when on and a comment when off. A deploy writes the text to the
+``.on.txt`` beside it, which the icon copies in, and refreshes the include only while it is
 on, so a deploy never turns back on what the owner turned off.
 
 Measured through ``Benchmark.exe`` on 2026-12-11: the -40 and -3 dBFS steps 10.8 dB apart
@@ -32,7 +33,7 @@ Measured through ``Benchmark.exe`` on 2026-12-11: the -40 and -3 dBFS steps 10.8
 
     python -m tvshell.speaker ensure     # write the chain; every deploy does
     python -m tvshell.speaker show       # print the section as it is now
-    python -m tvshell.speaker switch     # on = 1 / on = 0: the tray switch, for the check
+    python -m tvshell.speaker switch     # on = 1 / on = 0: the tray switches, for the check
 """
 
 from __future__ import annotations
@@ -90,11 +91,14 @@ def static_gap(gap_in: float, quiet_in: float, threshold: float, ratio: float) -
     return out(loud_in) - out(quiet_in)
 
 
-# Steps 2-5, which the tray switch turns on and off (``SoundLeveller`` in the helper): the
-# speaker's section includes INCLUDE, which holds this text when on and a comment when off.
+# Step 2 and steps 3-5, each turned on and off by a tray switch of its own (``SoundLeveller``
+# in the helper): the speaker's section includes each one's file, which holds its text when on
+# and a comment when off.
+MULTIBAND = (
+    f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"'
+)
 LEVELLER = "\n".join(
     [
-        f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"',
         f'VSTPlugin: Library "{REAPLUGS}\\reacomp-standalone.dll"'
         f" Thresh {reacomp_threshold(THRESHOLD_DB)} Ratio {reacomp_ratio(RATIO)}"
         f" Release {RELEASE}",
@@ -102,18 +106,27 @@ LEVELLER = "\n".join(
         f'VSTPlugin: Library "{LOUDMAX}" Thresh 1.0 Output 0.97',
     ]
 )
-# Beside config.txt; Equalizer APO reads an Include relative to the file that has it.
+# Beside config.txt; Equalizer APO reads an Include relative to the file that has it. The
+# helper names them the same way: tvshell-<name>.txt, and tvshell-<name>.on.txt.
+MULTIBAND_INCLUDE = "tvshell-multiband.txt"
+MULTIBAND_ON = "tvshell-multiband.on.txt"
 INCLUDE = "tvshell-leveller.txt"
 LEVELLER_ON = "tvshell-leveller.on.txt"
+# (include, on file, text), in the chain's order.
+SWITCHES = (
+    (MULTIBAND_INCLUDE, MULTIBAND_ON, MULTIBAND),
+    (INCLUDE, LEVELLER_ON, LEVELLER),
+)
 
-# The speaker's section: the tone (step 1), always, then the switchable leveller.
+# The speaker's section: the tone (step 1), always, then the two switchable compressors.
 CHAIN = "\n".join(
     [
         "# Written by tvshell.speaker on every deploy: edit it there, not here.",
         "Preamp: -4 dB",
         "Filter: ON LSC Fc 150 Hz Gain -6 dB",
         "Filter: ON PK Fc 2500 Hz Gain 3 dB Q 1.0",
-        f"# The leveller: {LEVELLER_ON} when TvShell's tray speaker is on, a comment when off.",
+        "# Each include: its .on.txt when TvShell's tray switch for it is on, a comment when off.",
+        f"Include: {MULTIBAND_INCLUDE}",
         f"Include: {INCLUDE}",
     ]
 )
@@ -177,18 +190,35 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
+def _read(path: Path) -> str | None:
+    return path.read_text(encoding="utf-8-sig") if path.exists() else None
+
+
 def ensure(config: Path | None = None) -> bool | None:
-    """Write :data:`CHAIN` as the speaker's section of ``config`` (:data:`CONFIG`), and
-    :data:`LEVELLER` beside it as :data:`LEVELLER_ON` and, unless the owner switched it off
-    from the tray, as :data:`INCLUDE`. True when anything changed, False when it all held,
-    None when Equalizer APO is not installed here."""
+    """Write :data:`CHAIN` as the speaker's section of ``config`` (:data:`CONFIG`), and each
+    of :data:`SWITCHES` beside it: its text as its ``.on.txt`` and, unless the owner switched
+    it off from the tray, as its include. True when anything changed, False when it all held,
+    None when Equalizer APO is not installed here.
+
+    Before the multiband compressor had a switch of its own it was part of the leveller's
+    include, so a leveller the owner had switched off had it off too: a missing multiband
+    include then starts off, not on."""
     config = config or CONFIG
     if not config.exists():
         return None
-    changed = _write_if_changed(config.parent / LEVELLER_ON, LEVELLER + "\n")
-    include = config.parent / INCLUDE
-    if not switched_off(include.read_text(encoding="utf-8-sig") if include.exists() else None):
-        changed = _write_if_changed(include, LEVELLER + "\n") or changed
+    folder = config.parent
+    changed = False
+    if not (folder / MULTIBAND_INCLUDE).exists() and switched_off(_read(folder / INCLUDE)):
+        (folder / MULTIBAND_INCLUDE).write_text(
+            "# multiband off (TvShell tray), with the leveller it was part of.\n",
+            encoding="utf-8",
+            newline="\r\n",
+        )
+        changed = True
+    for include, on_file, text in SWITCHES:
+        changed = _write_if_changed(folder / on_file, text + "\n") or changed
+        if not switched_off(_read(folder / include)):
+            changed = _write_if_changed(folder / include, text + "\n") or changed
     text = config.read_text(encoding="utf-8-sig")
     new = with_chain(text)
     if section(text) != section(new):
@@ -198,15 +228,15 @@ def ensure(config: Path | None = None) -> bool | None:
 
 
 def switch(config: Path) -> int:
-    """Print the tray switch as ``on = 1`` or ``on = 0``: the ``owner_switch`` of
-    ``checks/speaker-levels.toml``, so the check is not red while the owner has the
-    leveller off on purpose. Exits 1, printing no ``on``, where Equalizer APO is not
-    installed, which devkit's ``acceptance.py`` reads as on, so the check still runs."""
+    """Print the tray switches as ``on = 1`` when both are on, else ``on = 0``: the
+    ``owner_switch`` of ``checks/speaker-levels.toml``, which measures the whole chain, so
+    the check is not red while the owner has either compressor off on purpose. Exits 1,
+    printing no ``on``, where Equalizer APO is not installed, which devkit's
+    ``acceptance.py`` reads as on, so the check still runs."""
     if not config.exists():
         print(f"{config}: not found")
         return 1
-    include = config.parent / INCLUDE
-    off = switched_off(include.read_text(encoding="utf-8-sig") if include.exists() else None)
+    off = any(switched_off(_read(config.parent / include)) for include, _, _ in SWITCHES)
     print(f"on = {0 if off else 1}")
     return 0
 
