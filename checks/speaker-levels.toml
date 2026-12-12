@@ -1,0 +1,30 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# A session given this request on 2026-12-10 added LoudMax to Equalizer APO, reported
+# that it "lifts quiet audio by up to 15 dB" and ended on "it should already be running".
+# LoudMax is a limiter: measured on 2026-12-11 the gap below was 28.5 dB with it, and
+# 14.3 dB without.
+
+request = "Even out the speaker volume on the Bose Revolve II: quiet speech and loud music should come out close in level, without clipping."
+symptom = "Speech is too quiet next to music on the Bose Revolve II; asked for several times."
+asked = "2026-12-10"
+# The PC the speaker and Equalizer APO are on.
+on = "DESKTOP-ML5F3PJ"
+
+# The `-40` dBFS step stands for speech and the `-3` dBFS step for music. Equalizer
+# APO's Benchmark runs the tone through the speaker's own filter chain (its device GUID).
+run = [
+  '"{python}" "{checkout}/checks/levels.py" make "{work}/in.wav"',
+  '"C:\Program Files\EqualizerAPO\Benchmark.exe" -i "{work}/in.wav" -o "{work}/out.wav" --guid {077ff41c-d517-4090-8739-d579de5f4189} --nopause',
+  '"{python}" "{checkout}/checks/levels.py" report "{work}/out.wav"',
+]
+
+# Within 16 dB of each other, where the input has them 37 dB apart.
+[measure.step_gap_db]
+max = 16
+
+# And nothing clipped on the way.
+[measure.peak_dbfs]
+below = 0
