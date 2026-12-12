@@ -15,6 +15,11 @@ to 9), and both lines carry the PC's free memory.
 On 2026-12-11 at 16:37 a 58 s hold named no hung window, and whether the thread was running,
 waiting on the disk for its own trimmed pages or given no CPU was a guess. The end line now
 says the page faults and CPU time the helper had while the step was held (code 10).
+
+On 2026-12-12 at 16:40 a 15 s hold had 0.0 s of CPU and 4 page faults, and starvation was
+still read from those numbers. A held step is now traced with what Windows' scheduler has the
+held thread doing: ready and given no CPU, waiting and on what (the disk, another process), or
+running (codes 11 and 12).
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ COVERS = (
     "Stall.TakeMoved",
     "Stall.PageFaults",
     "Stall.CpuMs",
+    "Stall.Scheduling",
+    "Stall.HeldThread",
     "mode:stall-watch",
 )
 
@@ -49,6 +56,8 @@ MESSAGES = {
     8: "an end was reported for a step never reported held, twice, or while still in it",
     9: "the watchdog thread did not report a held step's end with the free memory",
     10: "a held step's end did not say the page faults and CPU time the helper had meanwhile",
+    11: "a held step was reported without what Windows had the held thread doing",
+    12: "a starved, paging or running thread was named wrongly",
 }
 
 

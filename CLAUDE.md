@@ -87,11 +87,14 @@ there, a window sent off the TV) still go to the primary display. With three dis
 `helper/TvShell.cs` is one exe in several modes — no argument is the tray helper, an
 argument is a launcher a Steam tile runs. The non-obvious constraints:
 
-- **The helper raises itself to normal priority** (`OwnPriority`). devkit's scheduled jobs
+- **The helper raises itself above normal priority** (`OwnPriority`). devkit's scheduled jobs
   run below normal (Task Scheduler priority 7), and the helper a deploy starts inherits
   that. With the game busy, Windows then gave it no CPU for seconds: on 2026-12-10 every
   thread in it froze for 5 to 49 s, in whatever step it was in, and the controller did
-  nothing on the TV. A stall that names a different step each time is that, not one slow call.
+  nothing on the TV. At normal it still froze 15 s on 2026-12-12 with the game in front, so
+  above normal; what it starts for a mark's fixer goes back to normal. A stall that names a
+  different step each time is that, not one slow call; a stall line says what Windows had
+  the held thread doing (ready and starved, waiting on what, running).
 - **Windows cannot trim the helper's memory** (`WorkingSetFloor`, a hard 96 MB minimum
   working set). On 2026-12-11, at normal priority, the game loading took the PC to 1.3 GB
   free, Windows trimmed the helper to 17 MB, and both its threads froze up to 58 s on the
