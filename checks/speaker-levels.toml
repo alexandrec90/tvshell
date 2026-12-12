@@ -31,6 +31,13 @@ run = [
   '"{python}" "{checkout}\checks\loudness.py" report "{work}\out.wav" --music 110-157,505-607 --dialogue 0-100,330-415',
 ]
 
+# The owner switches the leveller off and on from TvShell's tray icon. While it is off,
+# the speaker plays the chain without it on purpose, so there is nothing to measure:
+# `speaker.py switch` prints `on = 0` then, read from the include the tray icon writes,
+# and devkit's acceptance.py neither measures the check nor reports it red. A switch it
+# cannot read (no Equalizer APO) prints no `on`, and the check runs as ever.
+owner_switch = '"{python}" "{checkout}\tvshell\speaker.py" switch'
+
 # Music and dialogue within 2 LU of each other, either way.
 [measure.music_minus_dialogue_lu]
 max = 2

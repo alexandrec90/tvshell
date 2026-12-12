@@ -32,6 +32,7 @@ Measured through ``Benchmark.exe`` on 2026-12-11: the -40 and -3 dBFS steps 10.8
 
     python -m tvshell.speaker ensure     # write the chain; every deploy does
     python -m tvshell.speaker show       # print the section as it is now
+    python -m tvshell.speaker switch     # on = 1 / on = 0: the tray switch, for the check
 """
 
 from __future__ import annotations
@@ -196,11 +197,27 @@ def ensure(config: Path | None = None) -> bool | None:
     return changed
 
 
+def switch(config: Path) -> int:
+    """Print the tray switch as ``on = 1`` or ``on = 0``: the ``owner_switch`` of
+    ``checks/speaker-levels.toml``, so the check is not red while the owner has the
+    leveller off on purpose. Exits 1, printing no ``on``, where Equalizer APO is not
+    installed, which devkit's ``acceptance.py`` reads as on, so the check still runs."""
+    if not config.exists():
+        print(f"{config}: not found")
+        return 1
+    include = config.parent / INCLUDE
+    off = switched_off(include.read_text(encoding="utf-8-sig") if include.exists() else None)
+    print(f"on = {0 if off else 1}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("action", choices=("ensure", "show"))
+    parser.add_argument("action", choices=("ensure", "show", "switch"))
     parser.add_argument("--config", type=Path, default=CONFIG)
     args = parser.parse_args(argv)
+    if args.action == "switch":
+        return switch(args.config)
     if args.action == "show":
         if not args.config.exists():
             print(f"{args.config}: not found")

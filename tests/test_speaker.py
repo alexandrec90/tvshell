@@ -200,3 +200,28 @@ def test_main_show_and_ensure(tmp_path, capsys):
     assert "speaker chain: written" in out
     assert "speaker chain: as it was" in out
     assert speaker.CHAIN in out
+
+
+def test_main_switch_prints_the_tray_switch_for_the_check(tmp_path, capsys):
+    # checks/speaker-levels.toml's owner_switch: off from the tray is on = 0, so the
+    # check is not red while the owner has the leveller off on purpose.
+    config = tmp_path / "config.txt"
+    assert speaker.main(["switch", "--config", str(config)]) == 1
+    assert "on =" not in capsys.readouterr().out, "no Equalizer APO is no reading"
+    config.write_text(LIVE_20261211, encoding="utf-8")
+    assert speaker.main(["switch", "--config", str(config)]) == 0
+    assert capsys.readouterr().out == "on = 1\n", "no include yet reads as on"
+    speaker.ensure(config)
+    assert speaker.main(["switch", "--config", str(config)]) == 0
+    assert capsys.readouterr().out == "on = 1\n"
+    (tmp_path / speaker.INCLUDE).write_text("# Leveller off (TvShell tray).\n", encoding="utf-8")
+    assert speaker.main(["switch", "--config", str(config)]) == 0
+    assert capsys.readouterr().out == "on = 0\n"
+
+
+def test_switch_reads_the_include_beside_the_config_it_is_given(tmp_path, capsys):
+    config = tmp_path / "config.txt"
+    config.write_text("", encoding="utf-8")
+    (tmp_path / speaker.INCLUDE).write_text(speaker.LEVELLER + "\n", encoding="utf-8")
+    assert speaker.switch(config) == 0
+    assert capsys.readouterr().out == "on = 1\n"
