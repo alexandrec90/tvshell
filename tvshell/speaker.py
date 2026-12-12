@@ -21,6 +21,12 @@ The chain, in order:
 5. LoudMax as the ceiling: the compressor's attack lets a transient through, and the gain
    would clip it.
 
+Steps 2-5 are :data:`LEVELLER`, which the owner switches from a tray icon of TvShell's
+(``SoundLeveller`` in the helper): the section includes :data:`INCLUDE`, which holds the
+leveller when on and a comment when off. A deploy writes the leveller to
+:data:`LEVELLER_ON`, which the icon copies in, and refreshes :data:`INCLUDE` only while it is
+on, so a deploy never turns back on what the owner turned off.
+
 Measured through ``Benchmark.exe`` on 2026-12-11: the -40 and -3 dBFS steps 10.8 dB apart
 (``step_gap_db``, the check wants <= 16) with the peak at -2.3 dBFS.
 
@@ -83,12 +89,10 @@ def static_gap(gap_in: float, quiet_in: float, threshold: float, ratio: float) -
     return out(loud_in) - out(quiet_in)
 
 
-CHAIN = "\n".join(
+# Steps 2-5, which the tray switch turns on and off (``SoundLeveller`` in the helper): the
+# speaker's section includes INCLUDE, which holds this text when on and a comment when off.
+LEVELLER = "\n".join(
     [
-        "# Written by tvshell.speaker on every deploy: edit it there, not here.",
-        "Preamp: -4 dB",
-        "Filter: ON LSC Fc 150 Hz Gain -6 dB",
-        "Filter: ON PK Fc 2500 Hz Gain 3 dB Q 1.0",
         f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"',
         f'VSTPlugin: Library "{REAPLUGS}\\reacomp-standalone.dll"'
         f" Thresh {reacomp_threshold(THRESHOLD_DB)} Ratio {reacomp_ratio(RATIO)}"
@@ -97,6 +101,30 @@ CHAIN = "\n".join(
         f'VSTPlugin: Library "{LOUDMAX}" Thresh 1.0 Output 0.97',
     ]
 )
+# Beside config.txt; Equalizer APO reads an Include relative to the file that has it.
+INCLUDE = "tvshell-leveller.txt"
+LEVELLER_ON = "tvshell-leveller.on.txt"
+
+# The speaker's section: the tone (step 1), always, then the switchable leveller.
+CHAIN = "\n".join(
+    [
+        "# Written by tvshell.speaker on every deploy: edit it there, not here.",
+        "Preamp: -4 dB",
+        "Filter: ON LSC Fc 150 Hz Gain -6 dB",
+        "Filter: ON PK Fc 2500 Hz Gain 3 dB Q 1.0",
+        f"# The leveller: {LEVELLER_ON} when TvShell's tray speaker is on, a comment when off.",
+        f"Include: {INCLUDE}",
+    ]
+)
+
+
+def switched_off(include: str | None) -> bool:
+    """Whether the include file says the owner turned the leveller off: it exists and holds
+    nothing but comments and blank lines. Missing, or holding any chain, reads as on, so a
+    deploy puts the current :data:`LEVELLER` there."""
+    if include is None:
+        return False
+    return all(not line.strip() or line.lstrip().startswith("#") for line in include.splitlines())
 
 
 def _is_device(line: str) -> bool:
@@ -140,19 +168,32 @@ def with_chain(text: str, chain: str = CHAIN, guid: str = GUID) -> str:
     return (head + "\n\n" if head else "") + f"Device: {guid}\n{chain}\n"
 
 
+def _write_if_changed(path: Path, text: str) -> bool:
+    """Write ``text`` with Windows line endings unless ``path`` already holds it."""
+    if path.exists() and path.read_text(encoding="utf-8-sig").replace("\r\n", "\n") == text:
+        return False
+    path.write_text(text, encoding="utf-8", newline="\r\n")
+    return True
+
+
 def ensure(config: Path | None = None) -> bool | None:
-    """Write :data:`CHAIN` as the speaker's section of ``config`` (:data:`CONFIG`). True
-    when it changed, False when it already held, None when Equalizer APO is not installed
-    here."""
+    """Write :data:`CHAIN` as the speaker's section of ``config`` (:data:`CONFIG`), and
+    :data:`LEVELLER` beside it as :data:`LEVELLER_ON` and, unless the owner switched it off
+    from the tray, as :data:`INCLUDE`. True when anything changed, False when it all held,
+    None when Equalizer APO is not installed here."""
     config = config or CONFIG
     if not config.exists():
         return None
+    changed = _write_if_changed(config.parent / LEVELLER_ON, LEVELLER + "\n")
+    include = config.parent / INCLUDE
+    if not switched_off(include.read_text(encoding="utf-8-sig") if include.exists() else None):
+        changed = _write_if_changed(include, LEVELLER + "\n") or changed
     text = config.read_text(encoding="utf-8-sig")
     new = with_chain(text)
-    if section(text) == section(new):
-        return False
-    config.write_text(new, encoding="utf-8", newline="\r\n")
-    return True
+    if section(text) != section(new):
+        config.write_text(new, encoding="utf-8", newline="\r\n")
+        changed = True
+    return changed
 
 
 def main(argv: list[str] | None = None) -> int:

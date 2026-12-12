@@ -1744,14 +1744,13 @@ static class WorkingSetFloor {
     }
 }
 
-// The speakers' sound leveller, switched from a tray icon of its own (a speaker: green with waves
+// The speaker's sound leveller, switched from a tray icon of its own (a speaker: green with waves
 // on, grey and struck through off; a left click toggles). On Pluto, music played far louder than
 // dialogue: the dialogue is muffled and the music bright, 16-17 dB apart at 1-8 kHz (2026-12-11).
-// A multiband compressor in Equalizer APO evens it out, measured on 12 minutes of real Pluto
-// audio from 7.4 to 1.5 LU apart. Equalizer APO's config.txt includes Include; on, that file holds
-// OnFile's text, off a comment. Equalizer APO reloads its config when a file in it changes, so
-// the switch takes effect at once. The setup itself is the PC's, not the repository's: without
-// OnFile there is no icon.
+// The leveller is tvshell/speaker.py's LEVELLER: the speaker's section of Equalizer APO's
+// config.txt includes Include, which holds OnFile's text when on and a comment when off, and every
+// deploy writes OnFile. Equalizer APO reloads its config when a file in it changes, so the switch
+// takes effect at once. Without OnFile (no Equalizer APO, or no deploy yet) there is no icon.
 static class SoundLeveller {
     public const string Include = "tvshell-leveller.txt", OnFile = "tvshell-leveller.on.txt";
     public const string OffText = "# Leveller off (TvShell tray). On: the text of tvshell-leveller.on.txt.\r\n";
