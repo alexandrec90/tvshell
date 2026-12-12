@@ -50,7 +50,11 @@ def coefficients(rate: int) -> tuple[Biquad, Biquad]:
     vb = vh**0.4996667741545416
     a0 = 1 + k / SHELF_Q + k * k
     shelf = (
-        ((vh + vb * k / SHELF_Q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / SHELF_Q + k * k) / a0),
+        (
+            (vh + vb * k / SHELF_Q + k * k) / a0,
+            2 * (k * k - vh) / a0,
+            (vh - vb * k / SHELF_Q + k * k) / a0,
+        ),
         (2 * (k * k - 1) / a0, (1 - k / SHELF_Q + k * k) / a0),
     )
     k = math.tan(math.pi * HIGHPASS_HZ / rate)
