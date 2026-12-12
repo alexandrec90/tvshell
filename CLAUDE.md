@@ -39,6 +39,12 @@ other branches merged, so devkit's scheduled job installs `origin/main`'s helper
 own whatever branch the checkout is on; `scripts/e2e.py` installing it after its tests
 is the fallback.
 
+**The speaker's sound is the repository's too** (`tvshell/speaker.py`): the Bose Revolve
+II's section of Equalizer APO's `config.txt` is `speaker.CHAIN`, and every deploy writes
+it. Its broadband ReaComp is what brings quiet speech and loud music close in level
+(`checks/speaker-levels.toml`); hand edits had replaced the chain, and a limiter added in
+its place widened the gap. Change the chain there, never in `config.txt`.
+
 The install directory also holds runtime state the helper owns: the YouTube Chrome
 profile (`yt-profile/`), `steam-gameid.txt`, and its log under
 `%LOCALAPPDATA%/TvShell/`.
