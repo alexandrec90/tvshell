@@ -94,9 +94,7 @@ def static_gap(gap_in: float, quiet_in: float, threshold: float, ratio: float) -
 # Step 2 and steps 3-5, each turned on and off by a tray switch of its own (``SoundLeveller``
 # in the helper): the speaker's section includes each one's file, which holds its text when on
 # and a comment when off.
-MULTIBAND = (
-    f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"'
-)
+MULTIBAND = f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"'
 LEVELLER = "\n".join(
     [
         f'VSTPlugin: Library "{REAPLUGS}\\reacomp-standalone.dll"'
