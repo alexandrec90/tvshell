@@ -146,6 +146,44 @@ static class AppExit {
     }
 }
 
+// Big Picture's restart after the game or a TV app goes: close it 3 s on, open it 4 s after
+// that. Whatever starts on the TV meanwhile drops both: Steam hides Big Picture while the
+// game runs anyway, and the next exit schedules its own. A game started again within those
+// 7 s once left the open pending, and it fired the moment the game next exited, ahead of
+// that exit's own close and open: Big Picture opened, closed and opened again (2026-12-12).
+class BpRestart {
+    DateTime closeAt = DateTime.MinValue, openAt = DateTime.MinValue;
+    public bool Pending { get { return closeAt != DateTime.MinValue || openAt != DateTime.MinValue; } }
+    public void Schedule(DateTime now) { closeAt = now.AddSeconds(3); openAt = DateTime.MinValue; }
+    public void Drop() { closeAt = DateTime.MinValue; openAt = DateTime.MinValue; }
+    // What is due at `now`, at most one per call: "close", "open", or null.
+    public string Due(DateTime now) {
+        if (closeAt != DateTime.MinValue && now >= closeAt) { closeAt = DateTime.MinValue; openAt = now.AddSeconds(4); return "close"; }
+        if (openAt != DateTime.MinValue && now >= openAt) { openAt = DateTime.MinValue; return "open"; }
+        return null;
+    }
+    // `TvShell.exe bp-restart <seconds>:<gone|started|tick>...`: plays the events in order as
+    // the tray helper does (gone schedules, started drops, tick asks what is due) and prints
+    // each action as `<seconds>:<close|open>`, space-separated. Exits 254 on bad arguments.
+    public static int Cli(string[] args) {
+        var r = new BpRestart();
+        var start = new DateTime(2026, 1, 1);
+        var done = new List<string>();
+        for (int i = 1; i < args.Length; i++) {
+            var parts = args[i].Split(':');
+            double s;
+            if (parts.Length != 2 || !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out s)) return 254;
+            var now = start.AddSeconds(s);
+            if (parts[1] == "gone") r.Schedule(now);
+            else if (parts[1] == "started") r.Drop();
+            else if (parts[1] == "tick") { var due = r.Due(now); if (due != null) done.Add(parts[0] + ":" + due); }
+            else return 254;
+        }
+        Console.WriteLine(string.Join(" ", done));
+        return 0;
+    }
+}
+
 // The optional game, from game.cfg beside the exe (key=value lines). Absent file or missing
 // `process` means no game: the game menu, hotkey and window handling stay inert.
 static class Game {
@@ -2977,6 +3015,7 @@ static class Program {
         if (mode == "multiband") return SoundLeveller.Cli(args);
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
+        if (mode == "bp-restart") return BpRestart.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
         if (mode == "kodi-restart") return KodiLauncher.RestartCli(args);
         if (mode == "kodi-resume") return KodiLauncher.ResumeCli(args);
@@ -3827,7 +3866,8 @@ class Helper : Form {
     int gamePid = -1;
     DateTime modeFileSeen = DateTime.MinValue;
     DateTime bpMissingSince = DateTime.MinValue, lastBpOpen = DateTime.MinValue;
-    DateTime bpRestartAt = DateTime.MinValue, bpReopenAt = DateTime.MinValue, focusBpUntil = DateTime.MinValue;
+    readonly BpRestart bpRestart = new BpRestart();
+    DateTime focusBpUntil = DateTime.MinValue;
     const int HOTKEY = 0x5456;
 
     public Helper() {
@@ -4618,13 +4658,13 @@ class Helper : Form {
                 // Not while the game runs: Steam hides Big Picture then, and reopening it would
                 // cover the game. The game's own exit restarts it.
                 if (Game.Running().Length > 0) Cfg.Log(a.Name + " gone -> Big Picture left alone, the game is running");
-                else if (TvAppWindow() == IntPtr.Zero) { bpRestartAt = DateTime.Now.AddSeconds(3); Cfg.Log(a.Name + " gone -> restarting Big Picture"); }
+                else if (TvAppWindow() == IntPtr.Zero) { bpRestart.Schedule(DateTime.Now); Cfg.Log(a.Name + " gone -> restarting Big Picture"); }
             }
             return;
         }
         bool foundAtStart = false;
         if (!a.Running) {
-            a.Running = true; focusBpUntil = DateTime.MinValue; bpRestartAt = DateTime.MinValue; bpReopenAt = DateTime.MinValue;
+            a.Running = true; focusBpUntil = DateTime.MinValue; bpRestart.Drop();
             a.FocusPending = true;
             foundAtStart = !tvAppsSeen;
             uint pid; N.GetWindowThreadProcessId(h, out pid);
@@ -4840,23 +4880,21 @@ class Helper : Form {
             // "Resume" cannot bring it back. That app's own close restarts Big Picture.
             if (gamePid != -1) {
                 Cfg.Log("game process " + gamePid + " gone");
-                if (TvAppWindow() == IntPtr.Zero) { bpRestartAt = DateTime.Now.AddSeconds(3); Cfg.Log("game closed -> restarting Big Picture"); }
+                if (TvAppWindow() == IntPtr.Zero) { bpRestart.Schedule(DateTime.Now); Cfg.Log("game closed -> restarting Big Picture"); }
                 else Cfg.Log("game closed -> Big Picture left alone, a TV app is open");
             }
             gamePid = -1; gameHwnd = IntPtr.Zero;
-            if (bpRestartAt != DateTime.MinValue && DateTime.Now >= bpRestartAt) {
-                bpRestartAt = DateTime.MinValue;
-                Steam("close/bigpicture");
-                bpReopenAt = DateTime.Now.AddSeconds(4);
-            }
-            if (bpReopenAt != DateTime.MinValue && DateTime.Now >= bpReopenAt) {
-                bpReopenAt = DateTime.MinValue; lastBpOpen = DateTime.Now; focusBpUntil = DateTime.Now.AddSeconds(15);
+            var due = bpRestart.Due(DateTime.Now);
+            if (due == "close") Steam("close/bigpicture");
+            else if (due == "open") {
+                lastBpOpen = DateTime.Now; focusBpUntil = DateTime.Now.AddSeconds(15);
                 Steam("open/bigpicture");
             }
         }
         else {
             var fi = new FileInfo(Cfg.ModeFile);
             if (procs[0].Id != gamePid) {
+                if (bpRestart.Pending) { bpRestart.Drop(); Cfg.Log("game started -> pending Big Picture restart dropped"); }
                 // New game session: use the launcher's choice if it is recent, else it was
                 // started outside Steam, at the desk -> desk display.
                 gamePid = procs[0].Id;

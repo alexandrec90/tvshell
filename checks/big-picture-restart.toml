@@ -1,0 +1,24 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# It reads the helper's own log on the PC with the TV, the record of every command it
+# sent Steam, since the installed helper was built. A quit of the game answered by an
+# open of Big Picture before its close is the restart the owner saw twice.
+
+request = "Clear the pending Big Picture restart when the game starts again, so quitting the game restarts Big Picture once."
+symptom = "On quitting the game, Big Picture opened, closed and opened again on the TV, after the game had been started again within seconds of an earlier quit (2026-12-12, 20:21 and 20:27)."
+asked = "2026-12-12"
+# The PC with the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\bp_restarts.py" report "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe"',
+]
+
+# No quit of the game answered by a stale open of Big Picture.
+[measure.double_restarts]
+max = 0
+
+# Printed so the checker can see whether the window held a relaunch within 10 s of a quit,
+# the case the fix is for; it is not bounded, since only the owner playing makes one.
