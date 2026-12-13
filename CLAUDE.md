@@ -154,7 +154,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   focused within the last two seconds therefore goes to the game (`PadFocus.Pick`); handing
   it to the TV app used last kept Kodi in front with the game's menu open unseen behind it.
 - **Steam hides Big Picture while a game runs**; that is not "closed". Reopening it then
-  covers the game with a black screen.
+  covers the game with a black screen. It often comes back black after the game exits, so
+  the helper closes it 3 s after the exit and opens it 4 s later (`BpRestart`); a game or TV
+  app started meanwhile drops both. A game started again within those 7 s once left the
+  open pending, and the next exit opened, closed and opened Big Picture (2026-12-12).
 - **Steam's window can end up focused and black over the game or TV app**: after its menu
   is closed, or when a second running tile ends. Its "Resume" does not bring the app
   back, and a controller press is never taken from a focused Steam window (that would
