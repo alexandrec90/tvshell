@@ -1392,7 +1392,8 @@ static class DeskBlank {
     public enum Act { Leave = 0, Off = 1, On = 2 }
     public const int PowerOn = 1, PowerStandby = 4;   // VCP 0xD6 values; 5 (hard off) needs the button
     public const double Grace = 30;   // seconds past the timeout before a still-lit display means a hold
-    public static bool Enabled = true, Blanked = false;
+    public static bool Enabled = true;
+    public static volatile bool Blanked = false;   // written by Begin's worker
     public static volatile bool DisplayOn = true;   // Windows' console display state; on at start
     public static DateTime LastPad = DateTime.MinValue;
     static bool ddcWarned = false;
@@ -1433,11 +1434,32 @@ static class DeskBlank {
         return blanked;
     }
 
+    static int stepping = 0;   // 1 while a Step runs on its worker
+
+    // Runs Step on a worker thread and returns at once; `done` gets whether the desk is left in
+    // standby. False, and nothing started, for Leave or while an earlier Step is still running.
+    // Never on the helper's thread: DDC/CI blocks while a monitor wakes from standby, and on
+    // 2026-12-13 a wake held the tick 19.7 s, so a focus change reached the helper 11 s late.
+    public static bool Begin(Act act, bool blanked, Func<int, int> power, Action<bool> done) {
+        if (act == Act.Leave || Interlocked.CompareExchange(ref stepping, 1, 0) != 0) return false;
+        new Thread(() => {
+            bool left = blanked;
+            try { left = Step(act, blanked, power); }
+            catch (Exception ex) { Cfg.Warn("desk monitor DDC/CI failed: " + ex.Message); }
+            // `done` before the next Begin may start, so that one plans on the state this left
+            try { done(left); } finally { Interlocked.Exchange(ref stepping, 0); }
+        }) { IsBackground = true, Name = "desk-blank" }.Start();
+        return true;
+    }
+
     // `TvShell.exe desk-blank plan <idle s> <timeout s> <blanked> <display on> <game on desk>` (0/1): exits with the Act.
     // `TvShell.exe desk-blank game <path|-> <name> <configured game|->`: exits 1 for a game, 0 not.
     // `TvShell.exe desk-blank display-state <n>`: exits 1 when Windows' display state n means on.
     // `TvShell.exe desk-blank step <act> <blanked> <reply>...`: Step against scripted DDC replies,
     //     one per call, the last repeating; exits 1 when the desk is left in standby, 0 when not.
+    // `TvShell.exe desk-blank begin <act> <blanked> <delay ms> <reply>...`: Begin with each DDC
+    //     reply taking <delay ms>; prints `started= returned_ms= second=` (a second Begin at once),
+    //     then `third=` (one after the first is done); exits as step does, 253 if it never finished.
     // `TvShell.exe desk-blank combine <set|read> <reply>...`: exits with Combine's answer, 255 for -1.
     // `TvShell.exe desk-blank read`: the live inputs, read-only; prints them, exits 0 when the desk
     //     monitor answered DDC/CI, 255 when it did not.
@@ -1461,6 +1483,26 @@ static class DeskBlank {
             try { replies = args.Skip(4).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
             int next = 0;
             return Step((Act)act, args[3] == "1", v => replies[Math.Min(next++, replies.Length - 1)]) ? 1 : 0;
+        }
+        if (args.Length >= 6 && args[1] == "begin") {
+            int act, delay; int[] replies;
+            if (!int.TryParse(args[2], out act) || act < 0 || act > 2 || (args[3] != "0" && args[3] != "1")
+                || !int.TryParse(args[4], out delay) || delay < 0) return 254;
+            try { replies = args.Skip(5).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
+            int next = 0; bool left = false;
+            var finished = new ManualResetEvent(false);
+            Func<int, int> slow = v => { Thread.Sleep(delay); return replies[Math.Min(next++, replies.Length - 1)]; };
+            var clock = Stopwatch.StartNew();
+            bool started = Begin((Act)act, args[3] == "1", slow, b => { left = b; finished.Set(); });
+            long returned = clock.ElapsedMilliseconds;
+            bool second = Begin((Act)act, args[3] == "1", slow, b => { });
+            Console.WriteLine("started=" + (started ? 1 : 0) + " returned_ms=" + returned + " second=" + (second ? 1 : 0));
+            if (!started) return 0;
+            if (!finished.WaitOne(30000)) return 253;
+            bool third = false;   // the worker is free again once done (it lets go right after `done`)
+            for (int i = 0; i < 100 && !third; i++) { third = Begin((Act)act, left, v => 1, b => { }); if (!third) Thread.Sleep(20); }
+            Console.WriteLine("third=" + (third ? 1 : 0));
+            return left ? 1 : 0;
         }
         if (args.Length >= 3 && args[1] == "combine" && (args[2] == "set" || args[2] == "read")) {
             int[] replies;
@@ -4859,7 +4901,8 @@ class Helper : Form {
                     try { using (var p = Process.GetProcessById((int)pid)) { string path = ""; try { path = p.MainModule.FileName; } catch { } gameOnDesk = DeskBlank.IsGame(path, p.ProcessName, Game.Process); } } catch { }
                 }
                 var act = DeskBlank.Plan(idle, timeout, DeskBlank.Blanked, on, gameOnDesk);
-                DeskBlank.Blanked = DeskBlank.Step(act, DeskBlank.Blanked, DeskBlank.Power);
+                // on a worker: a monitor waking from standby holds DDC/CI for seconds (DeskBlank.Begin)
+                DeskBlank.Begin(act, DeskBlank.Blanked, DeskBlank.Power, b => DeskBlank.Blanked = b);
             }
         } catch (Exception ex) { Fault("desk blank", ex); }
 
