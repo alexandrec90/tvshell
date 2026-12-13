@@ -64,7 +64,10 @@ def count(found: list[tuple[datetime, int, str]]) -> tuple[int, int]:
         later = [(w, m) for w, p, m in found[i + 1 :] if p == pid]
         if any(m == OPEN and (w - when).total_seconds() <= STALE_OPEN_SECONDS for w, m in later):
             double += 1
-        if any(NEW_SESSION in m and (w - when).total_seconds() <= QUICK_RELAUNCH_SECONDS for w, m in later):
+        if any(
+            NEW_SESSION in m and (w - when).total_seconds() <= QUICK_RELAUNCH_SECONDS
+            for w, m in later
+        ):
             quick += 1
     return double, quick
 

@@ -101,6 +101,8 @@ def test_report_reads_both_logs(tmp_path, capsys):
 
 
 def test_the_check_bounds_what_the_script_prints():
-    check = tomllib.loads((REPO / "checks" / "big-picture-restart.toml").read_text(encoding="utf-8"))
+    check = tomllib.loads(
+        (REPO / "checks" / "big-picture-restart.toml").read_text(encoding="utf-8")
+    )
     assert check["measure"]["double_restarts"] == {"max": 0}
     assert "bp_restarts.py" in check["run"][0]
