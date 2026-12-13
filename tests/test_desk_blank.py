@@ -31,6 +31,7 @@ COVERS = (
     "DeskBlank.IsGame",
     "DeskBlank.IsOn",
     "DeskBlank.Step",
+    "DeskBlank.Begin",
     "DeskBlank.Cli",
     "DeskBlank.Power",
     "DeskBlank.OnePower",
@@ -141,6 +142,49 @@ def test_is_game(exe, path, name, configured, expected):
 )
 def test_step(exe, act, blanked, replies, left_blanked):
     assert run(exe, "step", str(act), str(blanked), *replies).returncode == left_blanked
+
+
+SLOW_MS = 3000  # one DDC/CI call while a monitor wakes from standby
+
+
+def begin(exe: Path, act: int, blanked: int, *replies: str) -> tuple[int, dict[str, int]]:
+    done = run(exe, "begin", str(act), str(blanked), str(SLOW_MS), *replies)
+    said = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", done.stdout)}
+    return done.returncode, said
+
+
+# Regression, 2026-12-13: waking the Dells from DDC/CI standby held the helper's thread 19.7 s
+# inside Step, and a focus change reached the helper 11 s late (an ERROR). Begin returns at
+# once and the DDC/CI calls run on a worker; the outcome is Step's, delivered when it is done.
+@pytest.mark.parametrize(
+    ("act", "blanked", "replies", "left_blanked"),
+    [
+        (ON, 1, ["1", "1"], 0),
+        (ON, 1, ["1", "4"], 1),  # unconfirmed wake: still blanked, retried next tick
+        (OFF, 0, ["1"], 1),
+        (OFF, 0, ["-1"], 0),
+    ],
+)
+def test_begin_returns_before_a_slow_monitor_answers(exe, act, blanked, replies, left_blanked):
+    code, said = begin(exe, act, blanked, *replies)
+    assert code == left_blanked, said
+    assert said["started"] == 1
+    assert said["returned_ms"] < SLOW_MS // 3, said  # the caller's thread is never held
+    assert said["second"] == 0, said  # one step at a time: the next tick does not pile on
+    assert said["third"] == 1, said  # and the worker is free again once it is done
+
+
+def test_begin_starts_nothing_to_leave(exe):
+    code, said = begin(exe, LEAVE, 1, "1")
+    assert (code, said["started"], said["second"]) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [("begin", "3", "0", "0", "1"), ("begin", "1", "0", "x", "1"), ("begin", "1", "0", "0")],
+)
+def test_begin_bad_arguments(exe, args):
+    assert run(exe, *args).returncode == BAD
 
 
 @pytest.mark.parametrize(

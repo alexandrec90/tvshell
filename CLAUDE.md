@@ -220,7 +220,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   without admin (the execution state shows only the caller's own requests), so a hold is
   inferred: the timeout has passed by 30 s with no keyboard, mouse or controller input and
   Windows still reports the displays on. Every desk monitor then goes to DDC/CI standby and
-  wakes at the next input; the display layout is never touched. **Open question:** once,
+  wakes at the next input; the display layout is never touched. The DDC/CI calls run on a
+  worker (`DeskBlank.Begin`): a wake from standby held the helper's thread 19.7 s on
+  2026-12-13, and focus changes reached it 11 s late. **Open question:** once,
   the Dell U2412M left in standby for three hours reported itself on after the wake but
   showed no picture until its power button was pressed. Short reproductions all recovered,
   so the cause is unknown; if it recurs, replace standby with brightness 0 and a black
