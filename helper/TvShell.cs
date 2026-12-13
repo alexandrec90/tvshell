@@ -2958,7 +2958,7 @@ static class Program {
         if (mode == "pick-tv") return TvDisplay.Cli(args);
         if (mode == "desk-area") return DeskArea.Cli(args);
         if (mode == "plan-primary") return DeskPrimary.PlanCli(args);
-        if (mode == "patch-addons") return PatchAddonsCli(args);
+        if (mode == "patch-addons") return Helper.PatchAddonsCli(args);
         if (mode == "blank-steam") return BlankSteam.Cli(args);
         if (mode == "pad-keys") return PadKeys.Cli(args);
         if (mode == "desk-key") return DeskKeys.Cli(args);
@@ -4053,7 +4053,7 @@ class Helper : Form {
     }
 
     // `patch-addons <addons dir>`: apply the patches to the add-ons under that directory (the tests' fakes).
-    static int PatchAddonsCli(string[] args) {
+    internal static int PatchAddonsCli(string[] args) {
         if (args.Length != 2) return 254;
         EnsureAddonPatches(args[1]);
         return 0;
