@@ -231,12 +231,15 @@ def test_window_start_cuts_at_the_installed_build(tmp_path):
     assert health.window_start(T, exe) == T - health.WINDOW
 
 
-def make_check(tmp_path, log: str = "", crashes=(), helpers=(1,), kodi_log: str = ""):
+def make_check(
+    tmp_path, log: str = "", crashes=(), helpers=(1,), kodi_log: str = "", kodi_old: str = ""
+):
     log_dir, kodi_dir = tmp_path / "TvShell", tmp_path / "Kodi"
     log_dir.mkdir()
     kodi_dir.mkdir()
     (log_dir / "tvshell.log").write_text(log)
-    (kodi_dir / "kodi.log").write_text(kodi_log)
+    (kodi_dir / "kodi.log").write_text(kodi_log, encoding="utf-8")
+    (kodi_dir / "kodi.old.log").write_text(kodi_old, encoding="utf-8")
     return health.check(
         now=T,
         places=health.Places(log_dir, kodi_dir, tmp_path / "none.exe"),
@@ -329,6 +332,40 @@ def test_check_notes_a_kodi_crash_playing_video_behind_the_game(tmp_path):
     assert note.kind == "crash-covered"
     assert note.summary.startswith("kodi.exe crashed playing video it could not show")
     assert note.evidence[-1].endswith("OutputPicture - timeout waiting for buffer")
+
+
+LATE_COVERED = (
+    "2026-11-21 11:35:39.690 T:3 warning <general>: CVideoPlayerVideo::OutputPicture"
+    " - timeout waiting for buffer\n"
+    "2026-11-21 11:35:39.982 T:3 info <general>: CDVDVideoCodecFFmpeg::CDropControl: lost diff\n"
+    "2026-11-21 11:35:50.529 T:3 warning <general>: CVideoPlayerVideo::OutputPicture"
+    " - timeout waiting for buffer\n"
+)
+RESTARTED = (
+    "\N{ZERO WIDTH NO-BREAK SPACE}2026-11-21 11:35:56.901 T:9 info <general>: ------------\n"
+    "2026-11-21 11:35:56.902 T:9 info <general>: Starting Kodi (21.3 (21.3.0)).\n"
+)
+
+
+def test_check_notes_a_covered_crash_whose_last_line_came_after_the_event(tmp_path):
+    # 2026-12-11 12:18: Windows logged the crash at 12:18:42, Kodi's last line (stuck on the
+    # covered frame) came at 12:18:48.5, and the 5 s cut ended the evidence on "lost diff":
+    # the covered crash the owner accepts went red. The restarted Kodi's new log is not its.
+    crash = health.Crash(T, "kodi.exe", "VCRUNTIME140.dll", "0xc0000005", "Windows Application log")
+    report = make_check(tmp_path, crashes=[crash], kodi_log=RESTARTED, kodi_old=LATE_COVERED)
+    assert report.findings == []
+    (note,) = report.notes
+    assert note.kind == "crash-covered"
+    assert note.evidence[-1] == LATE_COVERED.splitlines()[-1]
+
+
+def test_kodi_context_skips_a_log_that_began_after_the_crash(tmp_path):
+    old, new = tmp_path / "kodi.old.log", tmp_path / "kodi.log"
+    old.write_text(LATE_COVERED)
+    new.write_text(RESTARTED, encoding="utf-8")
+    assert health.kodi_context(T, [new, old]) == LATE_COVERED.splitlines()
+    # a log that began before the crash is the crashed run's, its first line included
+    assert health.kodi_context(at(15), [new])[0].startswith("2026-11-21 11:35:56.901")
 
 
 def test_check_still_finds_a_kodi_crash_while_it_runs(tmp_path):
@@ -544,11 +581,35 @@ def test_mark_finding_lists_open_marks_newest_first(tmp_path):
     (tmp_path / "marks" / "not-a-mark").mkdir()
     found = health.mark_finding(tmp_path / "marks", T)
     assert found is not None
-    assert found.id == "health::mark::helper/marks"
+    assert found.id == f"health::mark::helper/marks/{older.name}"
     assert found.when == at(-60).strftime(health.STAMP)
     assert str(newer) in found.summary and "2 problem(s)" in found.summary
     assert found.evidence[0].startswith(str(newer)) and "(tray)" in found.evidence[0]
     assert found.evidence[1].startswith(str(older))
+
+
+def test_a_new_mark_after_a_resolved_one_is_a_new_problem_not_the_same_one(tmp_path):
+    # Regression (2026-12-11, devkit ledger 9b7c0a3c): every mark shared one id, so devkit's
+    # fix pass counted the fixer that resolved the 14:14 mark against the 16:40 and 16:42 ones
+    # and escalated them as "2 fixer session(s) left it red and unchanged".
+    first = make_mark(tmp_path, at(-7200))
+    before = health.mark_finding(tmp_path / "marks", T)
+    (first / health.RESOLVED).write_text("fixed in #103")
+    make_mark(tmp_path, at(-120))
+    after = health.mark_finding(tmp_path / "marks", T)
+    assert before is not None and after is not None
+    assert before.id != after.id
+
+
+def test_a_mark_left_open_keeps_its_id_when_a_newer_one_comes(tmp_path):
+    # The id moves only when its mark is resolved: a fixer that leaves the oldest open still
+    # reads to the pass as the same problem, so the escalation still holds where it should.
+    make_mark(tmp_path, at(-7200))
+    before = health.mark_finding(tmp_path / "marks", T)
+    make_mark(tmp_path, at(-120))
+    after = health.mark_finding(tmp_path / "marks", T)
+    assert before is not None and after is not None
+    assert before.id == after.id
 
 
 def test_mark_finding_none_when_every_mark_is_resolved_or_there_are_none(tmp_path):

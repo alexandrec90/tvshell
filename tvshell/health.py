@@ -70,6 +70,11 @@ FOCUS_REFUSALS = 5
 FOCUS_SHARE = 1 / 3
 # How much of Kodi's log before a crash is evidence.
 CONTEXT_BEFORE = _dt.timedelta(seconds=90)
+# Windows stamps the crash event when the fault is raised, and Kodi's other threads go on
+# logging until the process is torn down: on 2026-12-11 its last line came 6.5 s after the
+# event, and a 5 s cut made "lost diff" look like its last word. A log that begins after the
+# crash is the restarted Kodi's, never the crashed one's, so a long tail takes nothing from it.
+CONTEXT_AFTER = _dt.timedelta(seconds=60)
 CONTEXT_LINES = 60
 # A dump this close to a logged crash is the same crash.
 SAME_CRASH = _dt.timedelta(minutes=2)
@@ -261,17 +266,22 @@ def collapse(lines: Sequence[str]) -> list[str]:
 
 
 def kodi_context(when: _dt.datetime, logs: Iterable[Path]) -> list[str]:
-    """What Kodi logged in the `CONTEXT_BEFORE` up to a crash, from whichever log holds it."""
-    start, end = when - CONTEXT_BEFORE, when + _dt.timedelta(seconds=5)
+    """What the crashed Kodi logged from `CONTEXT_BEFORE` the crash to its end, from any log.
+
+    Each log holds one run of Kodi; one whose first line is after the crash is a later run.
+    """
+    start, end = when - CONTEXT_BEFORE, when + CONTEXT_AFTER
     seen: dict[str, None] = {}
     for log in logs:
         try:
-            text = log.read_text(encoding="utf-8", errors="replace")
+            text = log.read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
-        for line in text.splitlines():
-            m = KODI_LINE.match(line)
-            if m and start <= _dt.datetime.strptime(m.group(1), STAMP) <= end:
+        stamped = [(m.group(1), line) for line in text.splitlines() if (m := KODI_LINE.match(line))]
+        if stamped and _dt.datetime.strptime(stamped[0][0], STAMP) > when:
+            continue
+        for stamp, line in stamped:
+            if start <= _dt.datetime.strptime(stamp, STAMP) <= end:
                 seen.setdefault(line, None)
     return collapse(sorted(seen))[-CONTEXT_LINES:]
 
@@ -369,8 +379,15 @@ def focus_finding(entries: Sequence[Entry]) -> Finding | None:
 def mark_finding(marks_dir: Path, now: _dt.datetime) -> Finding | None:
     """One finding for every mark of the last `WINDOW` with no `RESOLVED` file, or None.
 
-    One id for all of them: a single fixer reads every open mark, newest first. A deploy
-    does not cut this window, only a fixer's `RESOLVED` file closes a mark."""
+    One finding for all of them, so a single fixer reads every open mark, newest first. A
+    deploy does not cut this window, only a fixer's `RESOLVED` file closes a mark.
+
+    Its id names the oldest open mark (`helper/marks/<stamp>`), not the marks as a class.
+    devkit's fix pass counts fixers per id and escalates one left red after two: under one
+    id for every mark, two fixers that each resolved their mark were read as fixers that
+    left it unchanged once a third mark came (fixers-exhausted 9b7c0a3c, 2026-12-11: marks
+    14:14, 16:40 and 16:42). The oldest names the problem that has waited longest, and it
+    moves only when that mark is resolved: a fixer that leaves it open still counts."""
     try:
         folders = [p for p in marks_dir.iterdir() if p.is_dir() and MARK_NAME.match(p.name)]
     except OSError:
@@ -396,7 +413,8 @@ def mark_finding(marks_dir: Path, now: _dt.datetime) -> Finding | None:
         f"newest {newest[1]}: start there, and write {RESOLVED} in each mark's folder "
         "saying what was found and changed"
     )
-    return Finding(MARK, newest[0].strftime(STAMP), summary, evidence, "helper/marks")
+    oldest = open_marks[-1][1].name
+    return Finding(MARK, newest[0].strftime(STAMP), summary, evidence, f"helper/marks/{oldest}")
 
 
 def since_from_env(env: Mapping[str, str]) -> _dt.datetime | None:

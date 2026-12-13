@@ -11,7 +11,8 @@ install; the tests run beside it and say afterwards what the fix broke.
    Windows but can be renamed, so the old one is moved aside first; a launcher still
    running from it (a game or Kodi in progress) keeps running and is left alone -- only
    the helper itself is restarted. Every deploy, ``--if-stale`` with nothing to install
-   included, also points Windows' startup entry at the installed exe (``tvshell.startup``).
+   included, also points Windows' startup entry at the installed exe (``tvshell.startup``),
+   and writes the speaker's Equalizer APO chain (``tvshell.speaker``).
 4. **Verify** (``tvshell.verify``), once the tests are done: the installed helper is judged
    on this PC as it runs, including the display drill, which makes the TV the primary
    display for real and requires the helper to undo it. Both screens flicker for a few
@@ -43,7 +44,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tvshell import slyguy, startup, verify
+from tvshell import slyguy, speaker, startup, verify
 from tvshell.processes import LAUNCHER_ARGS, helper_pids, is_launcher, running_tvshell
 from tvshell.tiles import INSTALL_DIR
 
@@ -238,6 +239,19 @@ def keep_kodi_settings() -> None:
         print(f"SlyGuy settings stored: {changed}")
 
 
+def keep_speaker_chain() -> None:
+    """Write the Bose Revolve II's Equalizer APO chain (``speaker.CHAIN``), on every deploy,
+    the ``--if-stale`` one included: the chain is what evens out speech and music, and hand
+    edits had replaced it. A failure is printed, never a refusal: the helper still installs."""
+    try:
+        changed = speaker.ensure()
+    except OSError as exc:
+        print(f"speaker chain: could not write {speaker.CONFIG}: {exc}", flush=True)
+        return
+    if changed:
+        print(f"speaker chain written to {speaker.CONFIG}", flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build", action="store_true", help="compile only, into logs/TvShell.exe")
@@ -259,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"built {REPO / 'logs' / 'TvShell.exe'}")
         return 0
     keep_kodi_settings()
+    keep_speaker_chain()
     # Every deploy, an up-to-date one too: without this entry a reboot leaves the TV with
     # no helper, and nothing else ever wrote it.
     # A failure is printed, never a refusal: the helper still installs.

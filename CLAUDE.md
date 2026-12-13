@@ -39,6 +39,12 @@ other branches merged, so devkit's scheduled job installs `origin/main`'s helper
 own whatever branch the checkout is on; `scripts/e2e.py` installing it after its tests
 is the fallback.
 
+**The speaker's sound is the repository's too** (`tvshell/speaker.py`): the Bose Revolve
+II's section of Equalizer APO's `config.txt` is `speaker.CHAIN`, and every deploy writes
+it, with the multiband compressor the tray switches beside it (`SoundLeveller` below). That
+compressor is what brings dialogue and music close in level (`checks/speaker-levels.toml`);
+hand edits had replaced the chain, and a limiter added in its place widened the gap. Change the chain there, never in `config.txt`.
+
 The install directory also holds runtime state the helper owns: the YouTube Chrome
 profile (`yt-profile/`), `steam-gameid.txt`, and its log under
 `%LOCALAPPDATA%/TvShell/`.
@@ -81,11 +87,19 @@ there, a window sent off the TV) still go to the primary display. With three dis
 `helper/TvShell.cs` is one exe in several modes — no argument is the tray helper, an
 argument is a launcher a Steam tile runs. The non-obvious constraints:
 
-- **The helper raises itself to normal priority** (`OwnPriority`). devkit's scheduled jobs
+- **The helper raises itself above normal priority** (`OwnPriority`). devkit's scheduled jobs
   run below normal (Task Scheduler priority 7), and the helper a deploy starts inherits
   that. With the game busy, Windows then gave it no CPU for seconds: on 2026-12-10 every
   thread in it froze for 5 to 49 s, in whatever step it was in, and the controller did
-  nothing on the TV. A stall that names a different step each time is that, not one slow call.
+  nothing on the TV. At normal it still froze 15 s on 2026-12-12 with the game in front, so
+  above normal; what it starts for a mark's fixer goes back to normal. A stall that names a
+  different step each time is that, not one slow call; a stall line says what Windows had
+  the held thread doing (ready and starved, waiting on what, running).
+- **Windows cannot trim the helper's memory** (`WorkingSetFloor`, a hard 96 MB minimum
+  working set). On 2026-12-11, at normal priority, the game loading took the PC to 1.3 GB
+  free, Windows trimmed the helper to 17 MB, and both its threads froze up to 58 s on the
+  disk. A stall's end line now says the page faults and CPU time the helper had meanwhile:
+  many faults and little CPU is paging, no faults and no CPU is starvation.
 
 - **A launcher must be the parent of what it starts.** Steam's controller translation
   (Steam Input) follows the process tree of the tile it launched, so the game goes
@@ -97,7 +111,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 - **The TV and the desk are separate seats.** Windows has one focused window, so each
   side takes it back when its own input is used: a controller press focuses the TV, a
   physical key focuses the last desk window (a low-level keyboard hook holds that first
-  key back so it never types on the TV), and the mouse is confined to the desk. Keys
+  key back so it never types on the TV), and the mouse is confined to the desk, with no
+  exception for the game: let it keep the mouse while focused on the TV and it clipped the
+  cursor to its own window there, leaving both Dells out of reach (2026-12-11). Keys
   Steam Input injects for the controller never count. Nothing automatic (a TV app
   covered, Big Picture restarted) takes focus while the desk has it. Steam switches the
   controller's report format as focus moves, so a press is only ever read against the
@@ -116,7 +132,12 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   screen with nothing reaching it. So after Home the helper watches Steam's
   `logs/webhelper.txt` for `gamepadoverlay_uid<overlay pid>-'SP Overlay': WasHidden 0`, takes
   the app that overlay serves from its `-pid` argument, and focuses that app's window on the TV
-  (`SteamMenu.Follow`).
+  (`SteamMenu.Follow`). While an overlay stays shown, Steam writes only its menu view's line,
+  `MainMenu_uid<popup>` (or `QuickAccess_`), and the overlay that view belongs to is found by the
+  `browser:` both were created in (`SteamMenu.MenuOverlays`): on 2026-12-11 the game's overlay stayed
+  shown for twelve minutes after BackWhenTV was picked in its menu, and Home over BackWhenTV opened
+  the menu in the game behind it, unseen. When Home writes nothing at all and Steam's UI is left
+  open in the game (YouTube over the game, the same day), the game is focused: the menu is there.
 - **Steam's menu open in the game reaches the game wherever it is.** Ctrl+Alt+T (or the tray)
   moves the game between the TV and the desk, and the owner uses it. Moved to the desk with
   Steam's menu open in it, the menu stayed on the TV while every press went to Kodi: nothing on
@@ -202,6 +223,18 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   so the cause is unknown; if it recurs, replace standby with brightness 0 and a black
   window, which never changes the monitor's power state.
 
+- **The speaker's sound switches share one tray icon** (`SoundLeveller`), a speaker whose click
+  opens a list of checkboxes; the owner asked for that over an icon per switch. Today the
+  list is one switch, the multiband compressor. The speaker's section (`speaker.CHAIN`) is the
+  tone EQ and `Include: tvshell-multiband.txt`; on, that holds `speaker.MULTIBAND` (which each
+  deploy writes to `tvshell-multiband.on.txt`), off a comment, and a deploy never turns it back
+  on. No `.on.txt`, no icon. On Pluto the dialogue is muffled and the music bright, 16-17 dB
+  apart at 1-8 kHz (2026-12-11), so single-band compressors, judging speech by its peaks
+  and total energy, changed nothing the owner could hear although they passed on test
+  tones; ReaXcomp pressing 1-8 kHz did. A broadband ReaComp leveller after it moved the gap by
+  under a decibel either way and was removed (2026-12-12). Judge any change on the recorded
+  Kodi audio.
+
 It also re-applies two patches to third-party Kodi add-ons on every start, because an
 add-on update overwrites them (`EnsureAddonPatches`): SlyGuy's bandwidth cap accepting
 decimals, SlyGuy keeping the lowest stream when none is under the cap (unpatched, a cap
@@ -224,7 +257,8 @@ overwrites it.
 (`pad`, Home included), every press with what the helper decided and why (`press`, never
 silent), every focus change with how late its event came (`focus`), what the TV shows
 (`tv`: focus, the window on top, whether the picture is black, every window over the TV
-front first), and UDP endpoint owners (`udp`). Presses and TV changes save a half-size
+front first), UDP endpoint owners (`udp`), and the keys Steam Input injects while the TV has
+focus (`key`: a press with no key after it never reached the app). Presses and TV changes save a half-size
 screenshot to `tv-shots/` (the newest 1500), and the trace line names the file. Look at
 the screenshots: Steam's menu is drawn inside the window under it, so window data says
 Kodi is on top while the TV shows Steam's menu. **Diagnose from the trace and the
@@ -234,14 +268,17 @@ screenshots before changing the helper**; a fix from tvshell.log alone is a gues
 problem on the TV now" in the tray, copies a screenshot, the last screenshots and the tails
 of the trace, this log and Kodi's to `marks/<time>/`, which nothing prunes, and logs an
 ERROR naming that folder. A taken mark plays Windows' `tada.wav` and shows a green banner
-for four seconds (`Cue`): on the TV, or on the desk for the tray. Start a fix there. A mark
-also starts devkit's half-hourly fire at once (`MarkFix`, `e2e-pass.py run --due` through
-`$DEVKIT_DIR`; not `run --no-wait tvshell`, which runs only the test tier and never reads
-health), so the health check goes red on its ERROR and devkit's fix trigger
-sends a fixer within minutes, instead of after the PC next sits idle. **A mark stays red
+for four seconds (`Cue`): on the TV, or on the desk for the tray. Start a fix there. **A mark
+starts its fixer itself, at once** (`MarkFix.Start`): `claude --bg --worktree mark-<time>` in the
+tvshell checkout beside `$DEVKIT_DIR`, told the mark's folder. Waiting on devkit's fix pass left
+two marks unfixed for 15 minutes on 2026-12-11, behind the pass's own harness work, and the owner
+wants a mark fixed now. Only when that session cannot start does the mark fall back to devkit's
+half-hourly fire (`e2e-pass.py run --due`), whose health check goes red on the ERROR. **A mark stays red
 until a fixer resolves it**: the health check reports every mark of the last 24 hours with
-no `marks/<time>/resolved.txt` as one `health::mark::helper/marks` finding, whatever was
-deployed since (a deploy once cut a pending mark out of the window and no fixer went). A
+no `marks/<time>/resolved.txt` as one `health::mark::helper/marks/<oldest open time>` finding,
+whatever was deployed since (a deploy once cut a pending mark out of the window and no fixer
+went). The id names a mark, not the class: devkit counts fixers per id, and one id for every
+mark read each resolved mark's fixer as one that left the next mark red (`mark_finding`). A
 fixer sent at it writes `resolved.txt` in each mark's folder it dealt with, saying what it
 found and what it changed.
 

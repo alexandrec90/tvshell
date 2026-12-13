@@ -859,6 +859,26 @@ static class DeskKeys {
         if (args.Length != 3 || !uint.TryParse(args[1], out vk) || !uint.TryParse(args[2], out flags)) return 254;
         return Classify(vk, flags);
     }
+
+    // Pure: may focus go back to the remembered desk window, whose rectangle is `win`? Not when
+    // it is on the TV now. Ctrl+Alt+T moving the game to the desk made it the remembered desk
+    // window, and moving it back left it so: on 2026-12-11 every key then "returned" focus to
+    // the game on the TV, each held back, Ctrl+Alt+T too, with the cursor clipped to the TV by
+    // the game and no key able to get it out. An empty `tv` (no TV found) refuses nothing.
+    public static bool ReturnTo(Rectangle win, Rectangle tv) {
+        if (tv.IsEmpty) return true;
+        return !tv.Contains(new Point(win.X + win.Width / 2, win.Y + win.Height / 2));
+    }
+
+    // `TvShell.exe desk-return <x> <y> <w> <h> <tv x> <tv y> <tv w> <tv h>`: exits 1 when
+    // ReturnTo allows the window, 0 when not, 254 on bad arguments.
+    public static int ReturnCli(string[] args) {
+        if (args.Length != 9) return 254;
+        var n = new int[8];
+        for (int i = 0; i < 8; i++) if (!int.TryParse(args[i + 1], out n[i])) return 254;
+        if (n[2] < 0 || n[3] < 0 || n[6] < 0 || n[7] < 0) return 254;
+        return ReturnTo(new Rectangle(n[0], n[1], n[2], n[3]), new Rectangle(n[4], n[5], n[6], n[7])) ? 1 : 0;
+    }
 }
 
 // Whether a Switch Pro controller report is a fresh press. Steam switches the controller between
@@ -972,12 +992,52 @@ static class SteamMenu {
     static readonly System.Text.RegularExpressions.Regex TargetArg =
         new System.Text.RegularExpressions.Regex(@"(?:^|\s)-pid\s+(\d+)");
 
+    // Steam's menu is a view inside an overlay ("MainMenu_uid45" in the overlay Steam calls popup
+    // 45), and while that overlay stays shown only the view's line is written: on 2026-12-11 the
+    // game's overlay stayed shown from 16:39:36 to 16:51:30, Home over BackWhenTV at 16:40:10 wrote
+    // only "MainMenu_uid45 ... WasHidden 0", and the menu opened in the game behind BackWhenTV unseen.
+    static readonly System.Text.RegularExpressions.Regex ViewShown =
+        new System.Text.RegularExpressions.Regex(@"(?:MainMenu|QuickAccess)_uid(\d+)-'[^']*': WasHidden ([01])");
+    static readonly System.Text.RegularExpressions.Regex ViewCreated =
+        new System.Text.RegularExpressions.Regex(@"CreatingViewPopup \d+ name:(?:MainMenu|QuickAccess)_uid(\d+) browser:(\d+)");
+    static readonly System.Text.RegularExpressions.Regex OverlayCreated =
+        new System.Text.RegularExpressions.Regex(@"CreatingPopup name:gamepadoverlay_uid(\d+) browser:(\d+)");
+
+    // Pure: the overlay process each menu view's popup number belongs to, by the browser Steam
+    // created both in (`whole`, Steam's webhelper.txt from its start). Big Picture's own menu
+    // is in a browser no overlay has, so it is not in the map.
+    public static Dictionary<string, int> MenuOverlays(string whole) {
+        var byBrowser = new Dictionary<string, int>();
+        foreach (System.Text.RegularExpressions.Match m in OverlayCreated.Matches(whole ?? ""))
+            byBrowser[m.Groups[2].Value] = int.Parse(m.Groups[1].Value);
+        var map = new Dictionary<string, int>();
+        foreach (System.Text.RegularExpressions.Match m in ViewCreated.Matches(whole ?? "")) {
+            int overlay;
+            if (byBrowser.TryGetValue(m.Groups[2].Value, out overlay)) map[m.Groups[1].Value] = overlay;
+        }
+        return map;
+    }
+
     // Pure: the overlay process `text` (Steam's webhelper.txt written since the press) last
-    // showed, or 0 when its last overlay line hid one or there is none.
-    public static int ShownOverlay(string text) {
-        System.Text.RegularExpressions.Match last = null;
-        foreach (System.Text.RegularExpressions.Match m in Shown.Matches(text ?? "")) last = m;
-        return last != null && last.Groups[2].Value == "0" ? int.Parse(last.Groups[1].Value) : 0;
+    // showed, or 0 when its last overlay line hid one or there is none. A menu view's line counts
+    // for its overlay, found in `whole` (the log from Steam's start; `text` itself when null);
+    // a view of no overlay (Big Picture's own menu) says nothing.
+    public static int ShownOverlay(string text, string whole = null) {
+        text = text ?? "";
+        var lines = new List<Tuple<int, int, bool>>();   // position, overlay, shown
+        foreach (System.Text.RegularExpressions.Match m in Shown.Matches(text))
+            lines.Add(Tuple.Create(m.Index, int.Parse(m.Groups[1].Value), m.Groups[2].Value == "0"));
+        var views = ViewShown.Matches(text);
+        if (views.Count > 0) {
+            var map = MenuOverlays(whole ?? text);
+            foreach (System.Text.RegularExpressions.Match m in views) {
+                int overlay;
+                if (map.TryGetValue(m.Groups[1].Value, out overlay)) lines.Add(Tuple.Create(m.Index, overlay, m.Groups[2].Value == "0"));
+            }
+        }
+        if (lines.Count == 0) return 0;
+        var last = lines.OrderBy(l => l.Item1).Last();
+        return last.Item3 ? last.Item2 : 0;
     }
 
     // Pure: the app process a gameoverlayui command line draws over (`-pid <n>`), or 0.
@@ -1025,20 +1085,23 @@ static class SteamMenu {
     // Whether Steam's menu is open in app `app` now, by the last 256 KB of Steam's log (`log`, null
     // for Steam's own). On 2026-12-09 22:25 Ctrl+Alt+T moved the game to the desk with Steam's menu
     // open in it: the menu stayed on the TV, every press went to Kodi, and nothing could close it.
-    public static bool OpenFor(int app, string log = null) {
-        if (app <= 0) return false;
+    public static bool OpenFor(int app, string log = null) { return OpenOverlay(app, log) != 0; }
+
+    // The overlay of app `app` that Steam's log leaves shown (MenuOpen), or 0.
+    public static int OpenOverlay(int app, string log = null) {
+        if (app <= 0) return 0;
         log = log ?? SteamLog();
-        if (log == null) return false;
+        if (log == null) return 0;
         var mine = OverlaysOf(app);
-        if (mine.Length == 0) return false;
+        if (mine.Length == 0) return 0;
         string text;
         try {
             using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                 s.Seek(Math.Max(0, s.Length - 256 * 1024), SeekOrigin.Begin);
                 using (var r = new StreamReader(s)) text = r.ReadToEnd();
             }
-        } catch (Exception) { return false; }
-        return mine.Any(o => MenuOpen(text, o));
+        } catch (Exception) { return 0; }
+        return mine.FirstOrDefault(o => MenuOpen(text, o));
     }
 
     // `TvShell.exe steam-menu-open <file> <overlay pid>`: exits 1 when the file leaves that
@@ -1065,22 +1128,38 @@ static class SteamMenu {
     // `offTvApp`, the game's pid when the game is on the desk: Steam opened its menu there on
     // 2026-12-09 22:23:31 with Kodi focused on the TV, and the menu took no press. So that app's
     // window is focused wherever it is.
-    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false, int offTvApp = 0) {
+    // `game`, the game's pid: when Steam writes nothing within the two seconds but leaves its UI
+    // open in the game (OpenOverlay), the menu is there. On 2026-12-11 16:42 Home over YouTube
+    // wrote nothing at all ten times over, with Steam's UI open in the game behind it since 16:39:36.
+    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false, int offTvApp = 0, int game = 0) {
         if (log == null) log = SteamLog();
         if (from < 0) { try { from = new FileInfo(log).Length; } catch (Exception) { from = -1; } }
         if (log == null || from < 0) { Trace.Write("home", "left: Steam's webhelper.txt not found"); return "left: Steam's webhelper.txt not found"; }
         Func<string> work = () => {
             string said;
             try {
-                int overlay = 0;
+                int overlay = 0; bool wrote = false;
                 for (int i = 0; i < 20 && overlay == 0; i++) {
                     Thread.Sleep(100);
                     using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                         if (s.Length <= from) continue;
                         s.Seek(from, SeekOrigin.Begin);
-                        using (var r = new StreamReader(s)) overlay = ShownOverlay(r.ReadToEnd());
+                        string since, whole = null;
+                        using (var r = new StreamReader(s, System.Text.Encoding.UTF8, true, 4096, true)) since = r.ReadToEnd();
+                        // A menu view's overlay is named only where Steam created it, at its start.
+                        if (ViewShown.IsMatch(since)) {
+                            s.Seek(0, SeekOrigin.Begin);
+                            using (var r = new StreamReader(s)) whole = r.ReadToEnd();
+                        }
+                        overlay = ShownOverlay(since, whole);
+                        wrote = Shown.IsMatch(since) || ViewShown.IsMatch(since);
                     }
                 }
+                // Only when Steam wrote no overlay line at all: one that hid a menu (Home closing
+                // Kodi's) is an answer, and the game's left-open UI is not where that press went.
+                bool leftOpen = false;
+                if (overlay == 0 && !wrote && game > 0) { overlay = OpenOverlay(game, log); leftOpen = overlay != 0; }
+                if (leftOpen) Trace.Write("home", "Steam wrote nothing, but its UI is open in the game (overlay " + overlay + "): following that");
                 int app = 0;
                 if (overlay != 0) {
                     using (var q = new System.Management.ManagementObjectSearcher("SELECT CommandLine FROM Win32_Process WHERE ProcessId=" + overlay))
@@ -1115,12 +1194,13 @@ static class SteamMenu {
     // that log ("-": Steam's) from that offset (-1: its end), waiting; prints what it did, exits 0;
     // 254 on bad arguments.
     public static int FollowCli(string[] args) {
-        if (args.Length != 7 && args.Length != 8) return 254;
+        if (args.Length < 7 || args.Length > 9) return 254;
         long from; int[] r;
         if (!long.TryParse(args[2], out from)) return 254;
         try { r = args.Skip(3).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
-        int offTv = args.Length == 8 ? r[4] : 0;
-        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true, offTv));
+        int offTv = args.Length >= 8 ? r[4] : 0;
+        int game = args.Length == 9 ? r[5] : 0;
+        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true, offTv, game));
         return 0;
     }
 
@@ -1577,13 +1657,18 @@ static class Trace {
 // every deploy started the helper below normal, and it stayed so until the next sign-in. With
 // the game, Kodi and Chrome busy, Windows then gave it no CPU for seconds at a time. On
 // 2026-12-10 that froze every thread in it (the stall watchdog's own included) for 5 to 49 s,
-// in whatever step it was in, and the controller did nothing on the TV meanwhile. Normal, not
-// higher: that is what sign-in gives it, and it must not take time from the game.
+// in whatever step it was in, and the controller did nothing on the TV meanwhile. Normal was not
+// enough: on 2026-12-12 at 16:39, with the game in front on the desk, the helper at normal froze
+// 11.7 s and then 15 s, its watchdog thread too, with 0.0 s of CPU and 4 page faults across the
+// second hold, and a focus change reached it 13 s late. Few faults and no CPU is starvation: the
+// foreground game's threads, which Windows boosts, outranked it. So above normal, from whatever
+// it started at. The helper uses almost no CPU, so this costs the game nothing measurable; it
+// only lets the helper run at once when it has something to do.
 static class OwnPriority {
     // Pure: the class to raise `current` to, or null to leave it.
     public static ProcessPriorityClass? Raise(ProcessPriorityClass current) {
-        return current == ProcessPriorityClass.Idle || current == ProcessPriorityClass.BelowNormal
-            ? ProcessPriorityClass.Normal : (ProcessPriorityClass?)null;
+        return current == ProcessPriorityClass.Idle || current == ProcessPriorityClass.BelowNormal || current == ProcessPriorityClass.Normal
+            ? ProcessPriorityClass.AboveNormal : (ProcessPriorityClass?)null;
     }
 
     // Raises this process when Raise says so, and says so. The class it ends at.
@@ -1594,7 +1679,9 @@ static class OwnPriority {
             if (to == null) return was;
             try {
                 me.PriorityClass = to.Value;
-                Cfg.Warn("started at " + was + " priority (inherited from whoever started it; devkit's scheduled jobs run below normal) -> " + to.Value);
+                // Sign-in starts it at normal, so that raise is the story; below normal is worth knowing.
+                if (was == ProcessPriorityClass.Normal) Cfg.Log("priority " + was + " -> " + to.Value);
+                else Cfg.Warn("started at " + was + " priority (inherited from whoever started it; devkit's scheduled jobs run below normal) -> " + to.Value);
             } catch (Exception ex) {
                 Cfg.Error("started at " + was + " priority and could not raise it to " + to.Value + ": " + ex.Message + "; with the game busy the helper can stall for seconds");
             }
@@ -1606,7 +1693,7 @@ static class OwnPriority {
     // `TvShell.exe own-priority plan <class>`: exits 1 when Raise would raise a process at that
     // class (Idle, BelowNormal, Normal, AboveNormal, High, RealTime), 0 when not, 254 for an
     // unknown class. `own-priority ensure`: runs Ensure on this process, prints the class it
-    // ends at and exits 0 when that is Normal or higher, 1 when not.
+    // ends at and exits 0 when that is AboveNormal or higher, 1 when not.
     public static int Cli(string[] args) {
         if (args.Length == 2 && args[1] == "ensure") {
             var now = Ensure();
@@ -1617,6 +1704,197 @@ static class OwnPriority {
         ProcessPriorityClass c;
         if (!Enum.TryParse(args[2], true, out c) || !Enum.IsDefined(typeof(ProcessPriorityClass), c)) return 254;
         return Raise(c) == null ? 0 : 1;
+    }
+}
+
+// The helper's pages stay in memory (`WorkingSetFloor`). On 2026-12-11 at 16:37, with the game
+// loading and Docker running, the PC's free memory fell from 2.9 GB to 1.3 GB, Windows trimmed
+// the helper from 29 MB to 17 MB, and its thread and the stall watchdog's both froze in whatever
+// step they were in (the controller's report, the primary display, the game) for up to 58 s: a
+// focus change reached it 118 s late and the controller did nothing on the TV. It ran at normal
+// priority (OwnPriority) and every method was compiled (Warm), so what was left to wait on was
+// the disk, for each trimmed page touched again. A hard minimum working set above everything the
+// helper holds keeps Windows from trimming it; it costs the PC those few tens of MB.
+static class WorkingSetFloor {
+    public const long MinBytes = 96L * 1024 * 1024, MaxBytes = 512L * 1024 * 1024;
+    const uint HardMinEnable = 0x1, HardMaxDisable = 0x8;
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessWorkingSetSizeEx(IntPtr p, UIntPtr min, UIntPtr max, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessWorkingSetSizeEx(IntPtr p, out UIntPtr min, out UIntPtr max, out uint flags);
+
+    // Pure: whether a process with this minimum and these flags is held at the floor.
+    public static bool Held(long min, uint flags) { return (flags & HardMinEnable) != 0 && min >= MinBytes; }
+
+    // Sets the floor and reads it back; true when Windows holds it. A refusal is an ERROR: the
+    // helper then stalls again whenever the PC runs short of memory.
+    public static bool Ensure() {
+        var me = GetCurrentProcess();
+        if (!SetProcessWorkingSetSizeEx(me, new UIntPtr((ulong)MinBytes), new UIntPtr((ulong)MaxBytes), HardMinEnable | HardMaxDisable)) {
+            Cfg.Error("Windows refused the helper a working-set floor of " + MinBytes / (1024 * 1024) + " MB (error "
+                + Marshal.GetLastWin32Error() + "); with the PC short of memory its thread can stall for a minute");
+            return false;
+        }
+        UIntPtr min, max; uint flags;
+        bool held = GetProcessWorkingSetSizeEx(me, out min, out max, out flags) && Held((long)min.ToUInt64(), flags);
+        if (!held) Cfg.Error("the helper's working-set floor did not hold (minimum " + min.ToUInt64() / (1024 * 1024) + " MB, flags 0x" + flags.ToString("X") + ")");
+        return held;
+    }
+
+    // `TvShell.exe working-set-floor held <min bytes> <flags>`: exits 1 when Held, 0 when not, 254
+    // on bad arguments. `working-set-floor ensure`: runs Ensure on this process, exits 0 when the
+    // floor holds, 1 when not.
+    public static int Cli(string[] args) {
+        if (args.Length == 2 && args[1] == "ensure") return Ensure() ? 0 : 1;
+        long min; uint flags;
+        if (args.Length != 4 || args[1] != "held" || !long.TryParse(args[2], out min) || !uint.TryParse(args[3], out flags)) return 254;
+        return Held(min, flags) ? 1 : 0;
+    }
+}
+
+// The speaker's sound switches, under one tray icon (a speaker: coloured with waves while any is
+// on, grey and struck through while all are off) whose click opens a list of them, each a
+// checkbox; the owner asked for that over an icon per switch (2026-12-12). On Pluto, music played
+// far louder than dialogue: the dialogue is muffled and the music bright, 16-17 dB apart at
+// 1-8 kHz (2026-12-11). Today the list is one switch, Multiband: tvshell/speaker.py's MULTIBAND
+// (ReaXcomp pressing 1-8 kHz, then makeup gain under a ceiling). A broadband leveller beside it
+// changed nothing measurable on the real audio and was removed at the owner's word. The speaker's
+// section of Equalizer APO's config.txt includes a switch's Include, which holds its OnFile's text
+// when on and a comment when off, and every deploy writes the OnFile. Equalizer APO reloads its
+// config when a file in it changes, so a switch takes effect at once. A switch without its OnFile
+// (no Equalizer APO, or no deploy yet) is not listed, and with none listed there is no icon.
+sealed class SoundLeveller {
+    public static readonly SoundLeveller Multiband = new SoundLeveller(
+        "multiband", "Tame bright music (multiband)", Color.FromArgb(70, 150, 240));
+    public static readonly SoundLeveller[] All = { Multiband };
+    public static readonly string Dir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "EqualizerAPO", "config");
+
+    public readonly string Name, Label, Include, OnFile, OffText;
+    public readonly Color OnColour;
+    SoundLeveller(string name, string label, Color onColour) {
+        Name = name; Label = label; OnColour = onColour;
+        Include = "tvshell-" + name + ".txt"; OnFile = "tvshell-" + name + ".on.txt";
+        OffText = "# " + name + " off (TvShell tray). On: the text of " + OnFile + ".\r\n";
+    }
+
+    // The switch a mode names (`multiband`); null for anything else.
+    public static SoundLeveller Named(string mode) {
+        return All.FirstOrDefault(s => s.Name == mode);
+    }
+
+    // Pure: on when the include file holds the leveller's text, line endings and edge space aside.
+    public static bool IsOn(string include, string on) {
+        if (include == null || on == null || on.Trim().Length == 0) return false;
+        return include.Replace("\r\n", "\n").Trim() == on.Replace("\r\n", "\n").Trim();
+    }
+
+    // On, off, or null when this PC has no leveller (no OnFile, or no reading it).
+    public bool? State(string dir) {
+        try {
+            var on = Path.Combine(dir, OnFile);
+            if (!File.Exists(on)) return null;
+            var inc = Path.Combine(dir, Include);
+            return IsOn(File.Exists(inc) ? File.ReadAllText(inc) : null, File.ReadAllText(on));
+        } catch { return null; }
+    }
+
+    // Writes the include for on or off and reads it back; true when the file now says so.
+    public bool Set(string dir, bool on) {
+        try {
+            File.WriteAllText(Path.Combine(dir, Include), on ? File.ReadAllText(Path.Combine(dir, OnFile)) : OffText);
+        } catch (Exception ex) {
+            Cfg.Warn("sound " + Name + ": cannot write " + Path.Combine(dir, Include) + ": " + ex.Message);
+            return false;
+        }
+        return State(dir) == on;
+    }
+
+    // Flips it; the state now, or null when there is no leveller or the write did not take.
+    public bool? Toggle(string dir) {
+        var now = State(dir);
+        if (now == null) return null;
+        bool want = !now.Value;
+        if (!Set(dir, want)) return null;
+        Cfg.Log("sound " + Name + " -> " + (want ? "on" : "off") + " (tray)");
+        return want;
+    }
+
+    // Its part of the icon's tooltip, which Windows cuts at 63 characters: "multiband ON".
+    public string Tip(bool on) {
+        return Name + (on ? " ON" : " OFF");
+    }
+
+    // The tray glyph: a speaker, in OnColour with sound waves when on, grey and struck through when off.
+    public Bitmap Glyph(bool on) {
+        var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Color.Transparent);
+            var colour = on ? OnColour : Color.FromArgb(150, 150, 150);
+            using (var fill = new SolidBrush(colour))
+            using (var pen = new Pen(colour, 3f)) {
+                g.FillRectangle(fill, 3, 11, 7, 10);
+                g.FillPolygon(fill, new[] { new Point(9, 11), new Point(18, 3), new Point(18, 29), new Point(9, 21) });
+                if (on) {
+                    g.DrawArc(pen, 14, 9, 10, 14, -50, 100);
+                    g.DrawArc(pen, 13, 4, 16, 24, -50, 100);
+                } else {
+                    using (var slash = new Pen(Color.FromArgb(220, 60, 60), 3f)) g.DrawLine(slash, 21, 9, 30, 23);
+                }
+            }
+        }
+        return bmp;
+    }
+
+    public Icon TrayIcon(bool on) {
+        using (var bmp = Glyph(on)) {
+            IntPtr h = bmp.GetHicon();
+            // Clone so the icon owns its own copy; the HICON from GetHicon is never freed otherwise.
+            using (var tmp = Icon.FromHandle(h)) {
+                var ico = (Icon)tmp.Clone();
+                N.DestroyIcon(h);
+                return ico;
+            }
+        }
+    }
+
+    // `TvShell.exe multiband state <dir>`: exits 1 on, 0 off, 2 when that switch is not
+    // set up there. `... set <dir> on|off` and `... toggle <dir>`: the same codes for the state
+    // after. `... is-on <include file> <on file>`: IsOn on those files' text, 1 or 0.
+    // `... icon on|off`: 1 when the drawn icon is in the switch's own colour and has waves (on),
+    // 0 when grey and struck through (off), 3 when it is neither or the tooltip does not name the
+    // switch and its state. 254 on bad arguments.
+    public static int Cli(string[] args) {
+        var sw = args.Length > 0 ? Named(args[0].ToLowerInvariant()) : null;
+        if (sw == null) return 254;
+        if (args.Length == 3 && args[1] == "icon" && (args[2] == "on" || args[2] == "off")) {
+            bool on = args[2] == "on";
+            var tip = sw.Tip(on);   // the tooltip says which switch and its state too
+            if (!tip.StartsWith(sw.Name) || !tip.EndsWith(on ? " ON" : " OFF")) return 3;
+            Func<Color, bool> own = c => c.A > 100 && Math.Abs(c.R - sw.OnColour.R) < 40
+                && Math.Abs(c.G - sw.OnColour.G) < 40 && Math.Abs(c.B - sw.OnColour.B) < 40;
+            using (var ico = sw.TrayIcon(on))
+            using (var bmp = ico.ToBitmap()) {
+                // the speaker's cone, the outer wave's right edge, and the slash between the waves
+                Color body = bmp.GetPixel(14, 16), wave = bmp.GetPixel(29, 16), slash = bmp.GetPixel(26, 17);
+                bool grey = Math.Abs(body.R - body.G) < 10 && Math.Abs(body.G - body.B) < 10 && body.R > 100;
+                bool struck = slash.A > 100 && slash.R > 180 && slash.G < 120;
+                if (own(body) && own(wave) && !struck) return 1;
+                if (grey && struck && !own(wave)) return 0;
+                return 3;
+            }
+        }
+        if (args.Length == 4 && args[1] == "is-on") {
+            try { return IsOn(File.ReadAllText(args[2]), File.ReadAllText(args[3])) ? 1 : 0; } catch { return 254; }
+        }
+        bool? state;
+        if (args.Length == 3 && args[1] == "state") state = sw.State(args[2]);
+        else if (args.Length == 3 && args[1] == "toggle") state = sw.Toggle(args[2]) ?? sw.State(args[2]);
+        else if (args.Length == 4 && args[1] == "set" && (args[3] == "on" || args[3] == "off")) {
+            if (sw.State(args[2]) != null) sw.Set(args[2], args[3] == "on");
+            state = sw.State(args[2]);
+        } else return 254;
+        return state == null ? 2 : state.Value ? 1 : 0;
     }
 }
 
@@ -1635,14 +1913,20 @@ static class Stall {
     public sealed class Was { internal string Step; internal long Since; }
     static readonly object gate = new object();
     static string step, moved; static long since, serial, reported = -1;
-    // Full garbage collections when the held step was reported, for its end line.
+    // Full garbage collections, page faults and CPU time when the held step was reported, for its
+    // end line: on 2026-12-11 a 58 s hold named no hung window, and whether the thread was
+    // running, waiting on the disk for its own pages or given no CPU at all was a guess.
     static int reportedGcs;
+    static long reportedFaults, reportedCpuMs;
     static Thread watcher;
+    // The Windows thread that entered the step, so the watchdog can say what Windows has it doing.
+    static int heldThread;
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
     public static Was Enter(string s) {
         lock (gate) {
             var was = new Was { Step = step, Since = since };
             Moved(s);
-            step = s; since = Stopwatch.GetTimestamp(); serial++;
+            step = s; since = Stopwatch.GetTimestamp(); serial++; heldThread = GetCurrentThreadId();
             return was;
         }
     }
@@ -1656,8 +1940,26 @@ static class Stall {
     static void Moved(string next) {
         if (step == null || reported != serial) return;
         moved = "the helper's thread was in " + step + " for " + Seconds(Since(since)) + " s ("
-            + (GC.CollectionCount(2) - reportedGcs) + " full garbage collections meanwhile), then "
-            + (next ?? "back to waiting for messages");
+            + (GC.CollectionCount(2) - reportedGcs) + " full garbage collections, "
+            + (PageFaults() - reportedFaults) + " page faults and " + Seconds(CpuMs() - reportedCpuMs)
+            + " s of the helper's CPU since it was reported), then " + (next ?? "back to waiting for messages");
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    sealed class MemoryCounters {
+        public uint Size = (uint)Marshal.SizeOf(typeof(MemoryCounters)); public uint PageFaultCount;
+        public UIntPtr PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
+            QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage;
+    }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll", EntryPoint = "K32GetProcessMemoryInfo")] static extern bool GetProcessMemoryInfo(IntPtr p, [In, Out] MemoryCounters c, uint size);
+    // The helper's page faults so far (soft and hard: many while the thread does little is the
+    // disk), and the CPU time all its threads have had.
+    public static long PageFaults() {
+        var c = new MemoryCounters();
+        return GetProcessMemoryInfo(GetCurrentProcess(), c, c.Size) ? c.PageFaultCount : 0;
+    }
+    public static long CpuMs() {
+        try { using (var p = Process.GetCurrentProcess()) return (long)p.TotalProcessorTime.TotalMilliseconds; } catch { return 0; }
     }
     static long Since(long from) { return (Stopwatch.GetTimestamp() - from) * 1000 / Stopwatch.Frequency; }
     static string Seconds(long ms) { return (ms / 1000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture); }
@@ -1671,7 +1973,7 @@ static class Stall {
             if (step == null || reported == serial) return null;
             long ms = Since(since);
             if (ms < LimitMs) return null;
-            reported = serial; reportedGcs = GC.CollectionCount(2);
+            reported = serial; reportedGcs = GC.CollectionCount(2); reportedFaults = PageFaults(); reportedCpuMs = CpuMs();
             return "the helper's thread has been in " + step + " for " + Seconds(ms) + " s";
         }
     }
@@ -1704,6 +2006,31 @@ static class Stall {
         }, IntPtr.Zero);
         return hung.Count == 0 ? "no window is reported hung" : "windows not answering: " + string.Join(", ", hung.Take(8));
     }
+    // Pure: what Windows' scheduler has a thread doing, in the words that name a stall's cause. On
+    // 2026-12-12 the helper froze 15 s with 0.0 s of CPU and 4 page faults, and whether it waited
+    // for the CPU, the disk or another window was read from those numbers. Ready is starvation;
+    // waiting on PageIn or FreePage is the disk; UserRequest or LpcReply is a call into another
+    // process.
+    public static string Scheduling(System.Diagnostics.ThreadState state, ThreadWaitReason reason) {
+        if (state == System.Diagnostics.ThreadState.Ready || state == System.Diagnostics.ThreadState.Standby)
+            return "ready to run and given no CPU (starved)";
+        if (state == System.Diagnostics.ThreadState.Wait) return "waiting (" + reason + ")";
+        if (state == System.Diagnostics.ThreadState.Running) return "running";
+        return state.ToString().ToLowerInvariant();
+    }
+    // What the thread holding the step is doing now, read from Windows; never waits on it.
+    public static string HeldThread() {
+        int id; lock (gate) id = heldThread;
+        try {
+            using (var me = Process.GetCurrentProcess())
+                foreach (ProcessThread t in me.Threads)
+                    if (t.Id == id) {
+                        var state = t.ThreadState;
+                        return "the held thread is " + Scheduling(state, state == System.Diagnostics.ThreadState.Wait ? t.WaitReason : ThreadWaitReason.Unknown);
+                    }
+            return "the held thread is gone";
+        } catch (Exception ex) { return "the held thread's state is unreadable (" + ex.Message + ")"; }
+    }
     public static void Start(Action<string> sink) {
         if (watcher != null) return;
         watcher = new Thread(() => {
@@ -1711,7 +2038,7 @@ static class Stall {
                 Thread.Sleep(250);
                 try {
                     var end = TakeMoved(); if (end != null) sink(end + "; " + Memory());
-                    var line = Check(); if (line != null) sink(line + "; " + Hung() + "; " + Memory());
+                    var line = Check(); if (line != null) sink(line + "; " + HeldThread() + "; " + Hung() + "; " + Memory());
                 } catch { }
             }
         }) { IsBackground = true, Name = "stall watch" };
@@ -1723,8 +2050,14 @@ static class Stall {
     // watchdog thread did not trace a held step with the hung windows and free memory; 7: a held
     // step's end was not traced with how long it was held and what came next; 8: an end was
     // traced for a step never reported held, twice, or while the thread was still in it; 9: the
-    // watchdog thread did not trace a held step's end with the free memory.
+    // watchdog thread did not trace a held step's end with the free memory; 10: a held step's end
+    // did not say the page faults and CPU time the helper had while it was held; 11: a held step
+    // was traced without what Windows had the held thread doing (sleeping: ExecutionDelay); 12:
+    // Scheduling named a starved, paging or running thread wrongly.
     public static int Cli() {
+        if (!Scheduling(System.Diagnostics.ThreadState.Ready, ThreadWaitReason.Unknown).Contains("starved")
+            || Scheduling(System.Diagnostics.ThreadState.Wait, ThreadWaitReason.PageIn) != "waiting (PageIn)"
+            || Scheduling(System.Diagnostics.ThreadState.Running, ThreadWaitReason.Unknown) != "running") return 12;
         LimitMs = 300;
         var outer = Enter("a test step");
         if (Check() != null) return 1;
@@ -1735,6 +2068,7 @@ static class Stall {
         var inner = Enter("a nested step");
         var end = TakeMoved();
         if (end == null || !end.Contains("was in a test step for 0.") || !end.EndsWith("then a nested step")) return 7;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(end, @"\d+ page faults and \d+\.\d s of the helper's CPU since it was reported")) return 10;
         if (TakeMoved() != null) return 8;
         Leave(inner);
         if (TakeMoved() != null) return 8;
@@ -1752,6 +2086,7 @@ static class Stall {
         Thread.Sleep(1200);
         string[] seen; lock (lines) seen = lines.ToArray();
         if (!seen.Any(l => l.Contains("has been in a watched step") && l.Contains("hung") && l.Contains("MB free"))) return 6;
+        if (!seen.Any(l => l.Contains("has been in a watched step") && l.Contains("the held thread is waiting (ExecutionDelay)"))) return 11;
         if (seen.Any(l => l.Contains("was in a watched step"))) return 8;
         Leave(held);
         Thread.Sleep(600);
@@ -2038,12 +2373,77 @@ static class MarkFix {
         return new[] { "python", "\"" + script + "\" run --due" };
     }
 
+    // The fixer itself, started by the mark. devkit's run above reaches a fixer only through its fix
+    // pass, and on 2026-12-11 that pass was held behind its own harness work: marks taken at 16:40
+    // and 16:42 had no fixer at 16:55. The owner's rule is that a mark is fixed at once, so the mark
+    // starts a background Claude Code session in a worktree of its own, in the tvshell checkout
+    // beside devkit's (the projects root devkit's pass uses), told where the mark is. devkit's run is
+    // then only the fallback, when the session cannot start; its scheduled health check still sees
+    // a mark no fixer resolved.
+    public static string Checkout(string devkitDir) {
+        if (string.IsNullOrWhiteSpace(devkitDir)) return null;
+        var root = Path.GetDirectoryName(devkitDir.Trim().TrimEnd('\\', '/'));
+        return string.IsNullOrEmpty(root) ? null : Path.Combine(root, Project);
+    }
+
+    // The command that gives the session's bare `claude --worktree` tree its .venv: devkit's own
+    // (`project_env.SYNC_COMMAND`). The toolchain is in pyproject's `dev` extra, which a bare
+    // `uv sync` leaves out: the 16:42 mark's session ran that, found no pytest, and spent two
+    // turns finding the flags (devkit ledger ad134cbd, 2026-12-11).
+    public const string Provision = "uv sync --all-extras --all-groups";
+
+    // Pure: the opening prompt, one line. Its first sentence is the one devkit's fix pass opens a
+    // fixer with, which is what exempts a fixer from session-scope.md (tests, provisioning).
+    public static string Prompt(string markDir) {
+        return "You are a fixer session, dispatched by the fix pass: TvShell started you the moment the owner marked a problem on the TV, "
+            + "so the fix is wanted now. Read .claude/fixer.md first, then CLAUDE.md's 'Logging and the runtime health check'. "
+            + "The mark is " + markDir + ": its why.txt, screenshots, trace.log, tvshell.log and kodi.log. "
+            + "The worktree arrives with no .venv: provision it first with " + Provision + ". "
+            + "Diagnose from the trace and the screenshots, write the regression test first, fix the helper, deploy it "
+            + "(python -m tvshell.deploy --no-drill, someone is using the TV) and land it with /land. "
+            + "Then write resolved.txt in the mark's folder saying what you found and what you changed, "
+            + "or what blocks the fix if you could not make it.";
+    }
+
+    // Pure: the arguments to `claude` for the session (the program is `claude`, from the PATH). As
+    // devkit starts a background fixer: no MCP servers (a browser server was a third of a fixer's
+    // memory), and no AskUserQuestion, since nobody watches it. The worktree and the name carry the
+    // mark's stamp, so `claude agents` shows which mark a session is at.
+    public static string SessionArgs(string markDir) {
+        var stamp = Path.GetFileName((markDir ?? "").TrimEnd('\\', '/'));
+        if (stamp == "") return null;
+        return "--bg --worktree mark-" + stamp + " --name \"tvshell mark " + stamp + "\" --strict-mcp-config"
+            + " --disallowedTools AskUserQuestion -- \"" + Prompt(markDir).Replace("\"", "'") + "\"";
+    }
+
+    // Starts the fixer for the mark in `markDir`; falls back to devkit's run when it cannot. True
+    // when either started.
+    public static bool Start(string markDir) {
+        var devkit = Environment.GetEnvironmentVariable("DEVKIT_DIR");
+        var checkout = Checkout(devkit);
+        var args = SessionArgs(markDir);
+        if (checkout == null || !Directory.Exists(checkout)) Cfg.Warn("mark: no tvshell checkout beside DEVKIT_DIR (" + (checkout ?? "unset") + "), so no fixer session is started");
+        else if (args == null) Cfg.Warn("mark: no mark folder, so no fixer session is started");
+        else {
+            try {
+                var p = Process.Start(new ProcessStartInfo("claude", args) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = checkout });
+                // It inherits the helper's above-normal class (OwnPriority); a fixer's builds and
+                // tests must not take time from the game.
+                try { p.PriorityClass = ProcessPriorityClass.Normal; } catch { }
+                Cfg.Log("mark: started a fixer session at " + markDir + " in " + checkout + " (claude pid " + p.Id + ")");
+                return true;
+            } catch (Exception ex) { Cfg.Warn("mark: cannot start a fixer session (claude " + args + "): " + ex.Message); }
+        }
+        return Start();
+    }
+
     // Starts the run without waiting or showing a window; logs what it did. True when it started.
     public static bool Start() {
         var cmd = Command(Environment.GetEnvironmentVariable("DEVKIT_DIR"));
         if (cmd == null) { Cfg.Warn("mark: DEVKIT_DIR is not set, so no fixer is sent now; the scheduled run will see it"); return false; }
         try {
             var p = Process.Start(new ProcessStartInfo(cmd[0], cmd[1]) { UseShellExecute = false, CreateNoWindow = true });
+            try { p.PriorityClass = ProcessPriorityClass.Normal; } catch { }   // not the helper's above normal
             Cfg.Log("mark: started devkit's health check for " + Project + " (pid " + p.Id + "), which sends a fixer at the mark");
             return true;
         } catch (Exception ex) { Cfg.Warn("mark: cannot start devkit's health check (" + cmd[0] + " " + cmd[1] + "): " + ex.Message); return false; }
@@ -2054,6 +2454,17 @@ static class MarkFix {
     public static int StartCli(string[] args) {
         if (args.Length != 1) return 254;
         return Start() ? 0 : 1;
+    }
+
+    // `TvShell.exe mark-fix-session <devkit dir> <mark dir>`: prints Checkout and SessionArgs on two
+    // lines and exits 0, 1 when either is null; 254 on bad arguments.
+    public static int SessionCli(string[] args) {
+        if (args.Length != 3) return 254;
+        var checkout = Checkout(args[1]); var session = SessionArgs(args[2]);
+        if (checkout == null || session == null) return 1;
+        Console.WriteLine(checkout);
+        Console.WriteLine(session);
+        return 0;
     }
 
     // `TvShell.exe mark-fix <devkit dir>`: prints Command's program and arguments on two lines and
@@ -2551,6 +2962,7 @@ static class Program {
         if (mode == "blank-steam") return BlankSteam.Cli(args);
         if (mode == "pad-keys") return PadKeys.Cli(args);
         if (mode == "desk-key") return DeskKeys.Cli(args);
+        if (mode == "desk-return") return DeskKeys.ReturnCli(args);
         if (mode == "close-store-launcher") return Launcher.CloseStoreLauncherCli();
         if (mode == "stop-kodi-video") return KodiLauncher.StopVideoCli(args);
         if (mode == "tile-launcher") return Launcher.TileLauncherCli(args);
@@ -2561,6 +2973,8 @@ static class Program {
         if (mode == "stall-watch") return Stall.Cli();
         if (mode == "warm") return Warm.Cli();
         if (mode == "own-priority") return OwnPriority.Cli(args);
+        if (mode == "working-set-floor") return WorkingSetFloor.Cli(args);
+        if (mode == "multiband") return SoundLeveller.Cli(args);
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
@@ -2593,6 +3007,7 @@ static class Program {
         if (mode == "tile-order") return TileOrder.Cli(args);
         if (mode == "mark-fix") return MarkFix.Cli(args);
         if (mode == "mark-fix-start") return MarkFix.StartCli(args);
+        if (mode == "mark-fix-session") return MarkFix.SessionCli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "tile-order-notice") return TileOrder.NoticeCli(args);
         if (mode == "desk-primary") return DeskPrimary.Cli(args);
@@ -2611,6 +3026,7 @@ static class Program {
         using (var mtx = new Mutex(true, @"Local\TvShellHelper", out created)) {
             if (!created) { Cfg.Log("helper already running, this one exits"); return 0; }
             OwnPriority.Ensure();
+            WorkingSetFloor.Ensure();
             Application.EnableVisualStyles();
             // An exception on the UI thread is logged and the helper keeps running.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -3400,7 +3816,7 @@ static class WebAppLauncher {
 }
 
 class Helper : Form {
-    NotifyIcon tray;
+    NotifyIcon tray, soundTray;
     System.Windows.Forms.Timer timer;
     ToolStripMenuItem miTv, miDesk, miBp, miMouse, miDeskWin;
     bool keepBp = true, lockMouse = true, keepDeskOffTv = true;
@@ -3442,6 +3858,51 @@ class Helper : Form {
         try { ico = DrawTrayIcon(); } catch { }
         var tip = Game.Configured ? "TvShell (Ctrl+Alt+T: move the game)" : "TvShell";
         tray = new NotifyIcon { Icon = ico, Text = tip, ContextMenuStrip = menu, Visible = true };
+        // The sound switches' one icon (SoundLeveller): either click opens the list, a checkbox
+        // per switch set up on this PC, and ticking one leaves the list open. No switch set up,
+        // no icon. Its look is read from the files each time, so an edit by hand is not contradicted.
+        var switches = SoundLeveller.All.Where(s => s.State(SoundLeveller.Dir) != null).ToArray();
+        if (switches.Length > 0) {
+            soundTray = new NotifyIcon { Visible = false };
+            var soundMenu = new ContextMenuStrip();
+            var items = new Dictionary<SoundLeveller, ToolStripMenuItem>();
+            Action refresh = () => {
+                var tips = new List<string>();
+                SoundLeveller lit = null;
+                foreach (var sw in switches) {
+                    var now = sw.State(SoundLeveller.Dir);
+                    items[sw].Checked = now == true;
+                    items[sw].Enabled = now != null;
+                    tips.Add(sw.Tip(now == true));
+                    if (now == true && lit == null) lit = sw;
+                }
+                var old = soundTray.Icon;
+                soundTray.Icon = (lit ?? switches[0]).TrayIcon(lit != null);
+                var text = "Speaker: " + string.Join(", ", tips);
+                soundTray.Text = text.Length > 63 ? text.Substring(0, 63) : text;
+                if (old != null) old.Dispose();
+            };
+            foreach (var sw in switches) {
+                var item = new ToolStripMenuItem(sw.Label);
+                item.Click += (s, e) => { sw.Toggle(SoundLeveller.Dir); refresh(); };
+                items[sw] = item;
+                soundMenu.Items.Add(item);
+            }
+            soundMenu.Opening += (s, e) => refresh();
+            soundMenu.Closing += (s, e) => {
+                if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
+            };
+            soundTray.ContextMenuStrip = soundMenu;
+            refresh();
+            soundTray.Visible = true;
+            // NotifyIcon opens its menu only on a right click; its own method does it for the left.
+            var showMenu = typeof(NotifyIcon).GetMethod("ShowContextMenu",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            soundTray.MouseClick += (s, e) => {
+                if (e.Button != MouseButtons.Left) return;
+                try { if (showMenu != null) showMenu.Invoke(soundTray, null); } catch { }
+            };
+        }
         CreateHandle(); // the form is never shown, so create its window explicitly for the hotkey
         timer = new System.Windows.Forms.Timer { Interval = 1000 };
         // A step held over 3 s on this thread goes to the trace with the hung windows (Stall).
@@ -3640,9 +4101,10 @@ class Helper : Form {
     IntPtr gameHwnd = IntPtr.Zero;   // refreshed every second by Tick
     void KeepMouseOnDesk() {
         if (!lockMouse) return;
-        // A game's controller mode can drive the real mouse (an on-screen cursor) inside its own
-        // window, so while the game is on the TV and focused, let it manage the mouse.
-        if (gameHwnd != IntPtr.Zero && gameScreen == "tv" && N.GetForegroundWindow() == gameHwnd) return;
+        // No exception for the game. It used to keep the mouse while it was on the TV and focused,
+        // and clipped the cursor to its own window there: on 2026-12-11 the owner could not reach
+        // either Dell with the mouse. The mouse is the desk's, wherever the game is
+        // (tests/test_mouse_on_desk.py holds this method to it).
         var d = DeskArea.Bounds();
         if (d.IsEmpty) d = Desk().Bounds;
         N.RECT cur; N.GetClipCursor(out cur);
@@ -3660,6 +4122,7 @@ class Helper : Form {
     Rectangle tvBounds = Rectangle.Empty;   // refreshed every second by Tick; empty = no TV
     IntPtr keyHook = IntPtr.Zero; N.HookProc keyHookProc;
     DateTime lastKeyReturn = DateTime.MinValue;
+    uint lastInjectedVk; DateTime lastInjectedAt = DateTime.MinValue;   // the trace's "key" lines (OnKey)
 
     void RememberDeskWindow() {
         var fg = N.GetForegroundWindow();
@@ -3679,6 +4142,13 @@ class Helper : Form {
             int msg = w.ToInt32();
             if (code >= 0 && (msg == 0x100 || msg == 0x104) /*WM_KEYDOWN, WM_SYSKEYDOWN*/ && ForegroundOnTv()) {
                 var k = (N.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(l, typeof(N.KBDLLHOOKSTRUCT));
+                // Whether Steam Input turned presses into keys for the app on the TV: on 2026-12-11
+                // 16:41 YouTube ignored a minute of presses with focus on it (mark
+                // 20261211-164215), and nothing said whether any key was sent to it.
+                if ((k.Flags & 0x12) != 0 && (k.Vk != lastInjectedVk || DateTime.Now - lastInjectedAt > TimeSpan.FromSeconds(1))) {
+                    lastInjectedVk = k.Vk; lastInjectedAt = DateTime.Now;
+                    Trace.Write("key", "injected key 0x" + k.Vk.ToString("X2") + " to 0x" + N.GetForegroundWindow().ToInt64().ToString("X") + " on the TV");
+                }
                 int act = DeskKeys.Classify(k.Vk, k.Flags);
                 if (act != DeskKeys.Ignore) {
                     if ((DateTime.Now - lastKeyReturn).TotalMilliseconds > 300) { lastKeyReturn = DateTime.Now; BeginInvoke((Action)ReturnToDesk); }
@@ -3691,6 +4161,10 @@ class Helper : Form {
 
     void ReturnToDesk() {
         var target = lastDeskWindow;
+        if (target != IntPtr.Zero && N.IsWindow(target) && !DeskKeys.ReturnTo(N.Rect(target), tvBounds)) {
+            Cfg.Log("keyboard on desk -> the last desk window, " + Describe(target) + ", is on the TV now -> the desktop instead");
+            target = IntPtr.Zero;
+        }
         if (target == IntPtr.Zero || !N.IsWindow(target) || !N.IsWindowVisible(target)) target = N.GetShellWindow();
         if (target == IntPtr.Zero) return;
         if (N.Focus(target)) Cfg.Log("keyboard on desk -> focus back to the desk");
@@ -3721,8 +4195,10 @@ class Helper : Form {
             // Home going down: Steam opens its menu in the most recently started tile (SteamMenu).
             // Only with focus on the TV: with the desk focused Steam is not reading the controller.
             bool home = held.Split('+').Contains("Home");
-            if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv())
-                SteamMenu.Follow(tvBounds, offTvApp: gameScreen == "desk" && GameWindow() != IntPtr.Zero ? gamePid : 0);
+            if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv()) {
+                bool gameUp = GameWindow() != IntPtr.Zero;
+                SteamMenu.Follow(tvBounds, offTvApp: gameScreen == "desk" && gameUp ? gamePid : 0, game: gameUp ? gamePid : 0);
+            }
             homeHeld = home;
         }
         bool asKeys = PadToKeys(rep);
@@ -3932,7 +4408,9 @@ class Helper : Form {
         Trace.Flush(2000);
         if (DeskBlank.Blanked) { DeskBlank.Power(DeskBlank.PowerOn); DeskBlank.Blanked = false; }   // never leave the desk dark behind us
         var all = new N.RECT { L = -32000, T = -32000, R = 32000, B = 32000 }; N.ClipCursor(ref all);
-        tray.Visible = false; tray.Dispose(); base.OnFormClosed(e);
+        tray.Visible = false; tray.Dispose();
+        if (soundTray != null) { soundTray.Visible = false; soundTray.Dispose(); }
+        base.OnFormClosed(e);
         Application.Exit();
     }
 
@@ -4116,6 +4594,18 @@ class Helper : Form {
                 Cfg.Log(started[0].Name + " started -> closing " + other.Name + ", one TV app at a time");
             }
         tvAppsSeen = true;
+        // Focus read again every tick, not only when it moves: a TV app's window takes focus as it
+        // opens, before the tick above counts the app as running, so the hook saw "not a TV app"
+        // and nothing moved focus again. On 2026-12-11 16:39 the BackWhenTV app was used for 40 s
+        // with "TV app used last" false; a desk window then took focus, the next press handed the
+        // TV to the game instead of the app in use, and the TV showed Big Picture (mark
+        // 20261211-164039).
+        var fg = N.GetForegroundWindow();
+        if (fg != IntPtr.Zero) {
+            uint fgPid; N.GetWindowThreadProcessId(fg, out fgPid);
+            bool fgIsApp = tvApps.Any(a => a.Running && a.Proc != null && a.Proc.Id == (int)fgPid);
+            tvAppUsedLast = PadFocus.UsedLast(fg == gameHwnd, fgIsApp, tvAppUsedLast);
+        }
     }
     void KeepTvApp(TvApp a, Screen tv) {
         var h = a.Find();
@@ -4298,7 +4788,7 @@ class Helper : Form {
                 var dest = Mark.Now(Mark.Dir, Shots.Dir, Mark.ShotsKept, Mark.Tail, why,
                     new[] { Trace.Old, Trace.Current, Cfg.LogFile, Cfg.KodiLog }, tvNow == null ? Rectangle.Empty : tvNow.Bounds);
                 Cfg.Error("problem marked on the TV (" + why + "): the screenshots and the last of the trace and logs are in " + dest);
-                MarkFix.Start();
+                MarkFix.Start(dest);
                 // The cue: a chime, and the banner where the person is - the TV for the
                 // controller, the desk for the tray menu.
                 if (!Cue.Sound(Cue.Chime)) Cfg.Warn("mark taken, but its chime could not play (" + Cue.Chime + ")");

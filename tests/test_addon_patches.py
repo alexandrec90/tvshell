@@ -124,7 +124,9 @@ def test_no_compatible_stream_removes_nothing(exe, addons):
 
 def test_the_other_patches_are_applied(exe, addons):
     assert patch(exe, addons) == 0
-    assert "float(settings.get('max_bandwidth', 0) or 0)" in (addons / GUI).read_text(encoding="utf-8")
+    assert "float(settings.get('max_bandwidth', 0) or 0)" in (addons / GUI).read_text(
+        encoding="utf-8"
+    )
     assert "'User-Agent': 'Mozilla/5.0'" in (addons / CBC).read_text(encoding="utf-8")
 
 

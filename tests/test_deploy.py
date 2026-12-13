@@ -181,6 +181,9 @@ class FakeDeploy:
         # Never the real Kodi's: no database here unless a test makes one.
         self.slyguy_db = tmp_path / "slyguy" / "settings.db"
         monkeypatch.setattr(deploy.slyguy, "default_db", lambda: self.slyguy_db)
+        # Nor the real Equalizer APO's: no config here unless a test makes one.
+        self.speaker_config = tmp_path / "EqualizerAPO" / "config.txt"
+        monkeypatch.setattr(deploy.speaker, "CONFIG", self.speaker_config)
 
         def build(out: Path) -> None:
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -349,6 +352,53 @@ def test_main_build_only_leaves_the_kodi_settings_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(deploy, "build", lambda _out: None)
     monkeypatch.setattr(
         deploy.slyguy, "ensure", lambda _db: pytest.fail("--build touched Kodi's settings")
+    )
+    assert deploy.main(["--build"]) == 0
+
+
+def test_main_writes_the_speaker_chain_even_with_nothing_to_install(monkeypatch, tmp_path, capsys):
+    # Regression, 2026-12-11: the speaker's chain was edited by hand and had no leveller;
+    # quiet and loud audio came out 37 dB apart. Every deploy writes it now.
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    fake.speaker_config.parent.mkdir()
+    fake.speaker_config.write_text(
+        f"Device: {deploy.speaker.GUID}\nPreamp: 18 dB\n", encoding="utf-8"
+    )
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert "speaker chain written" in capsys.readouterr().out
+    text = fake.speaker_config.read_text(encoding="utf-8")
+    assert deploy.speaker.section(text) == deploy.speaker.CHAIN
+    fake.speaker_config.write_text(f"Device: {deploy.speaker.GUID}\nPreamp: 0 dB\n")  # a hand edit
+    done = list(fake.calls)
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert fake.calls == done, "nothing installed"
+    assert deploy.speaker.section(fake.speaker_config.read_text()) == deploy.speaker.CHAIN
+
+
+def test_keep_speaker_chain_says_nothing_when_it_held(monkeypatch, capsys):
+    monkeypatch.setattr(deploy.speaker, "ensure", lambda _c=None: False)
+    deploy.keep_speaker_chain()
+    monkeypatch.setattr(deploy.speaker, "ensure", lambda _c=None: None)  # no Equalizer APO
+    deploy.keep_speaker_chain()
+    assert capsys.readouterr().out == ""
+
+
+def test_main_installs_when_the_speaker_chain_cannot_be_written(monkeypatch, tmp_path, capsys):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+
+    def denied(_config=None):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(deploy.speaker, "ensure", denied)
+    assert fake.main("--no-drill") == 0
+    assert fake.installed.read_bytes() == b"new"
+    assert "speaker chain: could not write" in capsys.readouterr().out
+
+
+def test_main_build_only_leaves_the_speaker_chain_alone(monkeypatch, tmp_path):
+    monkeypatch.setattr(deploy, "build", lambda _out: None)
+    monkeypatch.setattr(
+        deploy.speaker, "ensure", lambda _c=None: pytest.fail("--build touched the speaker")
     )
     assert deploy.main(["--build"]) == 0
 

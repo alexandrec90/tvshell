@@ -34,6 +34,8 @@ COVERS = (
     "SteamMenu.OpenForCli",
     "mode:steam-menu-open",
     "mode:steam-menu-open-for",
+    "SteamMenu.MenuOverlays",
+    "SteamMenu.OpenOverlay",
 )
 
 USAGE = 254
@@ -233,15 +235,118 @@ def test_overlay_shown_unreadable_file(exe, tmp_path):
     assert run(exe, "steam-overlay-shown", str(tmp_path / "missing.txt"))[0] == USAGE
 
 
+# Steam's own lines, 2026-12-11: the game's overlay (uid27936) and the views inside it, popup 45.
+# Its 'SP Overlay' stayed shown from 16:39:36 (BackWhenTV picked in its menu) to 16:51:30, so Home
+# over BackWhenTV at 16:40:10 wrote only its MainMenu view's line: the menu opened in the game,
+# behind BackWhenTV, and the helper, waiting for an 'SP Overlay' line, saw nothing.
+def game_overlay_created(pid: int) -> str:
+    return (
+        "[2026-12-11 16:37:51] SP Shared JS Context-'SharedJSCo': CreatingPopup "
+        f"name:gamepadoverlay_uid{pid} browser:2883596 parent:0 pid:{pid} type:0 flags:4354: "
+        f"(0.00, 0.00) 1919.82x1199.52: url:about:blank?createflags=4354&pid={pid}\n"
+        "[2026-12-11 16:37:51] SP Shared JS Context-'SharedJSCo': CreatingViewPopup 16 "
+        "name:MainMenu_uid45 browser:2883596 popup:2949137 type:0: "
+        "url:about:blank?browserviewpopup=1&requestid=16&parentpopup=45\n"
+        "[2026-12-11 16:37:51] SP Shared JS Context-'SharedJSCo': CreatingViewPopup 17 "
+        "name:QuickAccess_uid45 browser:2883596 popup:2949137 type:0: "
+        "url:about:blank?browserviewpopup=1&requestid=17&parentpopup=45\n"
+        # Big Picture's own menu: a view of a browser no game overlay has.
+        "[2026-12-11 03:03:08] SP Shared JS Context-'SharedJSCo': CreatingViewPopup 2 "
+        "name:MainMenu_uid17 browser:65536 popup:1114127 type:6: url:about:blank\n"
+        f"[2026-12-11 16:39:36] gamepadoverlay_uid{pid}-'SP Overlay': WasHidden 0: (0, 0) 1280x768\n"
+        "[2026-12-11 16:39:38] MainMenu_uid45-'MainMenu_u': WasHidden 1: (0, 0) 1280x769\n"
+    )
+
+
+MENU_IN_GAME = "[2026-12-11 16:40:10] MainMenu_uid45-'MainMenu_u': WasHidden 0: (0, 0) 1280x769\n"
+MENU_IN_GAME_HIDDEN = (
+    "[2026-12-11 16:40:12] MainMenu_uid45-'MainMenu_u': WasHidden 1: (0, 0) 1280x769\n"
+)
+BIG_PICTURE_MENU = (
+    "[2026-12-11 16:40:52] MainMenu_uid17-'MainMenu_u': WasHidden 0: (0, 0) 236x769\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("after", "want", "why"),
+    [
+        (MENU_IN_GAME, "27936", "the menu view shown inside the game's overlay (16:40:10)"),
+        (MENU_IN_GAME + MENU_IN_GAME_HIDDEN, "0", "the menu view hid again"),
+        (BIG_PICTURE_MENU, "0", "Big Picture's own menu is no app's overlay"),
+        (MENU_IN_GAME_HIDDEN + MENU_IN_GAME, "27936", "the last line of the overlay decides"),
+    ],
+)
+def test_a_menu_view_names_its_overlay(exe, tmp_path, after, want, why):
+    # Regression (2026-12-11 16:40:10): Home over BackWhenTV opened the menu in the game behind it.
+    assert shown(exe, tmp_path, game_overlay_created(27936) + after) == (0, want), why
+
+
+def test_follow_finds_the_menu_opened_in_an_overlay_already_shown(exe, tmp_path):
+    # Regression (2026-12-11 16:40:10): only the menu view's line came after the press.
+    overlay = subprocess.Popen(  # noqa: S603 - this interpreter
+        [sys.executable, "-c", "import time; time.sleep(60)", "-pid", str(os.getpid())]
+    )
+    try:
+        log = tmp_path / "webhelper.txt"
+        before = game_overlay_created(overlay.pid)
+        log.write_text(before + MENU_IN_GAME, encoding="utf-8")
+        start = str(len(before.encode("utf-8")))
+        code, said = run(exe, "steam-menu-follow", str(log), start, *TV)
+        assert code == 0
+        assert said == (
+            f"left: Steam's menu is in overlay {overlay.pid} for pid {os.getpid()}, "
+            "which has no window on the TV"
+        )
+    finally:
+        overlay.kill()
+
+
+def test_follow_goes_to_the_game_whose_steam_ui_is_left_open(exe, tmp_path):
+    # Regression (2026-12-11 16:42:03): Home over YouTube wrote nothing at all, while Steam's UI
+    # stayed open in the game behind it since 16:39:36. The menu is there, so the game is followed.
+    overlay = subprocess.Popen(  # noqa: S603 - this interpreter
+        [sys.executable, "-c", "import time; time.sleep(60)", "-pid", str(os.getpid())]
+    )
+    try:
+        log = tmp_path / "webhelper.txt"
+        log.write_text(game_overlay_created(overlay.pid), encoding="utf-8")
+        args = (str(log), "-1", *TV, "0", str(os.getpid()))
+        code, said = run(exe, "steam-menu-follow", *args)
+        assert code == 0
+        assert said == (
+            f"left: Steam's menu is in overlay {overlay.pid} for pid {os.getpid()}, "
+            "which has no window on the TV"
+        )
+    finally:
+        overlay.kill()
+
+
+def test_follow_leaves_a_game_whose_steam_ui_is_closed(exe, tmp_path):
+    overlay = subprocess.Popen(  # noqa: S603 - this interpreter
+        [sys.executable, "-c", "import time; time.sleep(60)", "-pid", str(os.getpid())]
+    )
+    try:
+        log = tmp_path / "webhelper.txt"
+        closed = f"[x] gamepadoverlay_uid{overlay.pid}-'SP Overlay': WasHidden 1: (0, 0) 1x1\n"
+        log.write_text(game_overlay_created(overlay.pid) + closed, encoding="utf-8")
+        args = (str(log), "-1", *TV, "0", str(os.getpid()))
+        code, said = run(exe, "steam-menu-follow", *args)
+        assert code == 0
+        assert said.startswith("left: Steam showed no overlay"), said
+    finally:
+        overlay.kill()
+
+
 @pytest.mark.parametrize(
     "args",
     [
         (),
         ("-", "0", "1", "2", "3"),
+        ("-", "0", "1", "2", "3", "4", "5", "x"),
+        ("-", "0", "1", "2", "3", "4", "5", "6", "7"),
         ("-", "x", "1", "2", "3", "4"),
         ("-", "0", "1", "2", "3", "y"),
         ("-", "0", "1", "2", "3", "4", "z"),
-        ("-", "0", "1", "2", "3", "4", "5", "6"),
     ],
 )
 def test_steam_menu_follow_usage(exe, args):
