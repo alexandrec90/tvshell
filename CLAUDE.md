@@ -41,9 +41,9 @@ is the fallback.
 
 **The speaker's sound is the repository's too** (`tvshell/speaker.py`): the Bose Revolve
 II's section of Equalizer APO's `config.txt` is `speaker.CHAIN`, and every deploy writes
-it, with the two compressors the tray switches beside it (`SoundLeveller` below). Its broadband ReaComp is what brings quiet speech and loud music close in level
-(`checks/speaker-levels.toml`); hand edits had replaced the chain, and a limiter added in
-its place widened the gap. Change the chain there, never in `config.txt`.
+it, with the multiband compressor the tray switches beside it (`SoundLeveller` below). That
+compressor is what brings dialogue and music close in level (`checks/speaker-levels.toml`);
+hand edits had replaced the chain, and a limiter added in its place widened the gap. Change the chain there, never in `config.txt`.
 
 The install directory also holds runtime state the helper owns: the YouTube Chrome
 profile (`yt-profile/`), `steam-gameid.txt`, and its log under
@@ -220,15 +220,17 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   so the cause is unknown; if it recurs, replace standby with brightness 0 and a black
   window, which never changes the monitor's power state.
 
-- **The speaker's two compressors each have a tray icon** (`SoundLeveller.Multiband`, blue,
-  and `.Leveller`, green), which the owner uses to switch each on and off on its own. The
-  speaker's section (`speaker.CHAIN`) is the tone EQ, `Include: tvshell-multiband.txt` and
-  `Include: tvshell-leveller.txt`; on, each holds its text (`speaker.MULTIBAND`,
-  `speaker.LEVELLER`, which each deploy writes to its `.on.txt`), off a comment, and a deploy
-  never turns either back on. No `.on.txt`, no icon. On Pluto the dialogue is muffled and the music bright, 16-17 dB
+- **The speaker's sound switches share one tray icon** (`SoundLeveller`), a speaker whose click
+  opens a list of checkboxes; the owner asked for that over an icon per switch. Today the
+  list is one switch, the multiband compressor. The speaker's section (`speaker.CHAIN`) is the
+  tone EQ and `Include: tvshell-multiband.txt`; on, that holds `speaker.MULTIBAND` (which each
+  deploy writes to `tvshell-multiband.on.txt`), off a comment, and a deploy never turns it back
+  on. No `.on.txt`, no icon. On Pluto the dialogue is muffled and the music bright, 16-17 dB
   apart at 1-8 kHz (2026-12-11), so single-band compressors, judging speech by its peaks
   and total energy, changed nothing the owner could hear although they passed on test
-  tones; ReaXcomp pressing 1-8 kHz did. Judge any change on the recorded Kodi audio.
+  tones; ReaXcomp pressing 1-8 kHz did. A broadband ReaComp leveller after it moved the gap by
+  under a decibel either way and was removed (2026-12-12). Judge any change on the recorded
+  Kodi audio.
 
 It also re-applies two patches to third-party Kodi add-ons on every start, because an
 add-on update overwrites them (`EnsureAddonPatches`): SlyGuy's bandwidth cap accepting
