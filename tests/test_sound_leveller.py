@@ -1,12 +1,13 @@
-"""The speaker's two tray switches (``SoundLeveller`` in helper/TvShell.cs).
+"""The speaker's tray sound switches (``SoundLeveller`` in helper/TvShell.cs).
 
 On 2026-12-11 the owner found music far louder than dialogue on Kodi's Pluto channels, and
-asked for a tray icon to switch the fix on and off; on 2026-12-12, for the multiband
-compressor and the broadband leveller to be switched apart. Equalizer APO's config
-includes ``tvshell-<name>.txt`` for each, which holds the text of ``tvshell-<name>.on.txt``
-when on and a comment when off. These tests run the built exe on a temporary directory
-standing in for Equalizer APO's config folder, and read the result back from the files,
-not from the exe's own answer alone.
+asked for a tray icon to switch the fix on and off; on 2026-12-12, for one icon listing the
+switches as checkboxes, the multiband compressor the only one. Equalizer APO's config
+includes ``tvshell-<name>.txt`` for a switch, which holds the text of
+``tvshell-<name>.on.txt`` when on and a comment when off. These tests run the built exe on a
+temporary directory standing in for Equalizer APO's config folder, and read the result back
+from the files, not from the exe's own answer alone. The tray menu itself is window code,
+which no test drives.
 """
 
 from __future__ import annotations
@@ -26,11 +27,11 @@ COVERS = (
     "SoundLeveller.Glyph",
     "SoundLeveller.TrayIcon",
     "SoundLeveller.Cli",
-    "mode:leveller",
     "mode:multiband",
 )
 
 OFF, ON, NONE, NEITHER, BAD = 0, 1, 2, 3, 254
+UNKNOWN_MODE = 253  # Program.Main: a mode it does not know starts nothing
 TEXT = 'VSTPlugin: Library "x.dll" ChunkData "AAAA"\r\nPreamp: 18 dB\r\n'
 
 
@@ -40,7 +41,7 @@ def run(exe: Path, *args: str) -> int:
     ).returncode
 
 
-@pytest.fixture(params=["leveller", "multiband"])
+@pytest.fixture(params=["multiband"])
 def name(request) -> str:
     return request.param
 
@@ -66,15 +67,11 @@ def test_toggle_switches_it_on_and_off_in_the_file(exe, apo, name):
     assert include(apo, name).startswith("#")
 
 
-def test_the_switches_are_apart(exe, tmp_path):
-    # Turning one on touches only its own file.
-    for n in ("leveller", "multiband"):
-        (tmp_path / f"tvshell-{n}.on.txt").write_text(TEXT, encoding="utf-8", newline="")
-        (tmp_path / f"tvshell-{n}.txt").write_text("# off\n", encoding="utf-8")
-    assert run(exe, "multiband", "toggle", str(tmp_path)) == ON
-    assert run(exe, "multiband", "state", str(tmp_path)) == ON
-    assert run(exe, "leveller", "state", str(tmp_path)) == OFF
-    assert include(tmp_path, "leveller") == "# off\n"
+def test_the_removed_leveller_is_no_switch(exe, tmp_path):
+    # The broadband leveller was removed on 2026-12-12: its mode is gone, and its old files
+    # left behind are not read as a switch.
+    (tmp_path / "tvshell-leveller.on.txt").write_text(TEXT, encoding="utf-8", newline="")
+    assert run(exe, "leveller", "state", str(tmp_path)) == UNKNOWN_MODE
 
 
 def test_set_is_idempotent(exe, apo, name):
@@ -119,14 +116,14 @@ def test_an_unwritable_include_leaves_the_state_unchanged(exe, apo, name):
 def test_is_on(exe, tmp_path, inc, on, expected):
     (tmp_path / "inc.txt").write_text(inc, encoding="utf-8", newline="")
     (tmp_path / "on.txt").write_text(on, encoding="utf-8", newline="")
-    got = run(exe, "leveller", "is-on", str(tmp_path / "inc.txt"), str(tmp_path / "on.txt"))
+    got = run(exe, "multiband", "is-on", str(tmp_path / "inc.txt"), str(tmp_path / "on.txt"))
     assert got == expected
 
 
 @pytest.mark.parametrize(("state", "expected"), [("on", ON), ("off", OFF)])
 def test_the_icon_shows_the_state(exe, name, state, expected):
-    # on: a speaker in the switch's own colour (green leveller, blue multiband) with waves;
-    # off: a grey one struck through; the tooltip names the switch and its state. NEITHER
+    # on: a blue speaker with waves; off: a grey one struck through; the tooltip names the
+    # switch and its state. NEITHER
     # means the drawing or the tooltip no longer says it.
     assert run(exe, name, "icon", state) == expected
 

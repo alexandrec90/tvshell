@@ -11,29 +11,26 @@ is left as it is.
 The chain, in order:
 
 1. The speaker's tone: less bass, a little more presence.
-2. ReaXcomp, four bands: 1-8 kHz pressed hard, so bright music comes down towards muffled
-   dialogue (7.4 LU -> 1.5 LU on 12 minutes of Pluto audio, 2026-12-11).
-3. **ReaComp, broadband: the leveller.** ReaXcomp alone left a 1 kHz tone at -40 and
-   -3 dBFS 27.6 dB apart (37 dB in): no band of it presses everything that is loud. Here
-   everything over -45 dB RMS is pressed 4:1, with a 250 ms release so speech between
-   loud passages is not pumped.
-4. +28 dB, so quiet speech comes up where the compressor brought the loud parts down.
-5. LoudMax as the ceiling: the compressor's attack lets a transient through, and the gain
-   would clip it.
+2. :data:`MULTIBAND`: ReaXcomp, four bands, 1-8 kHz pressed hard, so bright music comes
+   down towards muffled dialogue; +22 dB after it, and LoudMax as the ceiling over that
+   gain. On 12 minutes of Pluto audio (2026-12-11) music went from 7.4 LU louder than
+   dialogue to 1.5 LU, and the owner heard it and kept it.
 
-Step 2 is :data:`MULTIBAND` and steps 3-5 :data:`LEVELLER`, and the owner switches each from
-a tray icon of TvShell's of its own (``SoundLeveller.Multiband`` and ``.Leveller`` in the
-helper; asked for on 2026-12-12). The section includes each one's file (:data:`SWITCHES`),
-which holds its text when on and a comment when off. A deploy writes the text to the
-``.on.txt`` beside it, which the icon copies in, and refreshes the include only while it is
-on, so a deploy never turns back on what the owner turned off.
+Step 2 is switched by the owner from TvShell's tray (``SoundLeveller`` in the helper): the
+section includes :data:`INCLUDE`, which holds :data:`MULTIBAND` when on and a comment when
+off. A deploy writes the text to :data:`MULTIBAND_ON`, which the tray copies in, and
+refreshes :data:`INCLUDE` only while it is on, so a deploy never turns back on what the
+owner turned off.
 
-Measured through ``Benchmark.exe`` on 2026-12-11: the -40 and -3 dBFS steps 10.8 dB apart
-(``step_gap_db``, the check wants <= 16) with the peak at -2.3 dBFS.
+A broadband ReaComp leveller (+28 dB) followed it from 2026-12-11 to 12-12, added because
+ReaXcomp alone left steady test tones far apart. On the real Pluto audio it changed the gap
+by under a decibel, either way, and alone it had left the gap at 5.4-6 LU, which the owner
+could not hear. The owner had it removed; :data:`RETIRED` names its files, which
+:func:`ensure` deletes.
 
     python -m tvshell.speaker ensure     # write the chain; every deploy does
     python -m tvshell.speaker show       # print the section as it is now
-    python -m tvshell.speaker switch     # on = 1 / on = 0: the tray switches, for the check
+    python -m tvshell.speaker switch     # on = 1 / on = 0: the tray switch, for the check
 """
 
 from __future__ import annotations
@@ -57,83 +54,41 @@ REAXCOMP_CHUNK = (
     "9Sj0PwAAAODiNmo/AAAAAADAOUAAAAAAAAAAAEsAAAAABQAA+gAAABAAAAAAAAAAAHDXQAAAAAAAAPA/AAAA4OI2"
     "aj+2R+Gc69EjQAAAAAAAAAAASwAAAAAFAAD6AAAAEAAAAAEAAAABAAAAAAAAAAAA8D8AAAAA"
 )
+# Brings the level back up after ReaXcomp, as the setting the owner approved had it.
+MAKEUP_DB = 22
 
-# The leveller (step 3 above).
-THRESHOLD_DB = -45.0
-RATIO = 4.0
-RELEASE = 0.05  # of ReaComp's 0-5 s range: 250 ms
-MAKEUP_DB = 28
-
-
-def reacomp_threshold(db: float) -> float:
-    """ReaComp's ``Thresh`` as Equalizer APO passes it: the amplitude, 0.01 for -40 dB RMS.
-    Read off ``Benchmark.exe`` on 2026-12-11."""
-    return round(10 ** (db / 20), 4)
-
-
-def reacomp_ratio(ratio: float) -> float:
-    """ReaComp's ``Ratio``: 0.01 is 2:1, 0.02 is 3:1, 1.0 is limiting. Read off
-    ``Benchmark.exe`` on 2026-12-11, one per hundredth up to 5:1."""
-    if ratio < 1:
-        raise ValueError(f"a ratio below 1:1 expands: {ratio}")
-    return round((ratio - 1) / 100, 4)
-
-
-def static_gap(gap_in: float, quiet_in: float, threshold: float, ratio: float) -> float:
-    """What a compressor's static curve leaves of ``gap_in`` dB between a quiet level and a
-    louder one, the quiet one at ``quiet_in``: the part above ``threshold`` is divided by
-    ``ratio``."""
-    loud_in = quiet_in + gap_in
-
-    def out(level: float) -> float:
-        return level if level <= threshold else threshold + (level - threshold) / ratio
-
-    return out(loud_in) - out(quiet_in)
-
-
-# Step 2 and steps 3-5, each turned on and off by a tray switch of its own (``SoundLeveller``
-# in the helper): the speaker's section includes each one's file, which holds its text when on
-# and a comment when off.
-MULTIBAND = f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"'
-LEVELLER = "\n".join(
+# Step 2: what the tray switch turns on and off.
+MULTIBAND = "\n".join(
     [
-        f'VSTPlugin: Library "{REAPLUGS}\\reacomp-standalone.dll"'
-        f" Thresh {reacomp_threshold(THRESHOLD_DB)} Ratio {reacomp_ratio(RATIO)}"
-        f" Release {RELEASE}",
+        f'VSTPlugin: Library "{REAPLUGS}\\reaxcomp-standalone.dll" ChunkData "{REAXCOMP_CHUNK}"',
         f"Preamp: {MAKEUP_DB} dB",
         f'VSTPlugin: Library "{LOUDMAX}" Thresh 1.0 Output 0.97',
     ]
 )
 # Beside config.txt; Equalizer APO reads an Include relative to the file that has it. The
-# helper names them the same way: tvshell-<name>.txt, and tvshell-<name>.on.txt.
-MULTIBAND_INCLUDE = "tvshell-multiband.txt"
+# helper reads the same names (SoundLeveller.Include and .OnFile).
+INCLUDE = "tvshell-multiband.txt"
 MULTIBAND_ON = "tvshell-multiband.on.txt"
-INCLUDE = "tvshell-leveller.txt"
-LEVELLER_ON = "tvshell-leveller.on.txt"
-# (include, on file, text), in the chain's order.
-SWITCHES = (
-    (MULTIBAND_INCLUDE, MULTIBAND_ON, MULTIBAND),
-    (INCLUDE, LEVELLER_ON, LEVELLER),
-)
+# The removed leveller's files, deleted by every deploy.
+RETIRED = ("tvshell-leveller.txt", "tvshell-leveller.on.txt")
 
-# The speaker's section: the tone (step 1), always, then the two switchable compressors.
+# The speaker's section: the tone (step 1), always, then the switchable compressor.
 CHAIN = "\n".join(
     [
         "# Written by tvshell.speaker on every deploy: edit it there, not here.",
         "Preamp: -4 dB",
         "Filter: ON LSC Fc 150 Hz Gain -6 dB",
         "Filter: ON PK Fc 2500 Hz Gain 3 dB Q 1.0",
-        "# Each include: its .on.txt when TvShell's tray switch for it is on, a comment when off.",
-        f"Include: {MULTIBAND_INCLUDE}",
+        f"# The compressor: {MULTIBAND_ON} when TvShell's tray switch is on, a comment when off.",
         f"Include: {INCLUDE}",
     ]
 )
 
 
 def switched_off(include: str | None) -> bool:
-    """Whether the include file says the owner turned the leveller off: it exists and holds
-    nothing but comments and blank lines. Missing, or holding any chain, reads as on, so a
-    deploy puts the current :data:`LEVELLER` there."""
+    """Whether the include file says the owner turned the compressor off: it exists and
+    holds nothing but comments and blank lines. Missing, or holding any chain, reads as on,
+    so a deploy puts the current :data:`MULTIBAND` there."""
     if include is None:
         return False
     return all(not line.strip() or line.lstrip().startswith("#") for line in include.splitlines())
@@ -193,30 +148,21 @@ def _read(path: Path) -> str | None:
 
 
 def ensure(config: Path | None = None) -> bool | None:
-    """Write :data:`CHAIN` as the speaker's section of ``config`` (:data:`CONFIG`), and each
-    of :data:`SWITCHES` beside it: its text as its ``.on.txt`` and, unless the owner switched
-    it off from the tray, as its include. True when anything changed, False when it all held,
-    None when Equalizer APO is not installed here.
-
-    Before the multiband compressor had a switch of its own it was part of the leveller's
-    include, so a leveller the owner had switched off had it off too: a missing multiband
-    include then starts off, not on."""
+    """Write :data:`CHAIN` as the speaker's section of ``config`` (:data:`CONFIG`), and
+    :data:`MULTIBAND` beside it as :data:`MULTIBAND_ON` and, unless the owner switched it off
+    from the tray, as :data:`INCLUDE`; delete :data:`RETIRED`. True when anything changed,
+    False when it all held, None when Equalizer APO is not installed here."""
     config = config or CONFIG
     if not config.exists():
         return None
     folder = config.parent
-    changed = False
-    if not (folder / MULTIBAND_INCLUDE).exists() and switched_off(_read(folder / INCLUDE)):
-        (folder / MULTIBAND_INCLUDE).write_text(
-            "# multiband off (TvShell tray), with the leveller it was part of.\n",
-            encoding="utf-8",
-            newline="\r\n",
-        )
-        changed = True
-    for include, on_file, text in SWITCHES:
-        changed = _write_if_changed(folder / on_file, text + "\n") or changed
-        if not switched_off(_read(folder / include)):
-            changed = _write_if_changed(folder / include, text + "\n") or changed
+    changed = _write_if_changed(folder / MULTIBAND_ON, MULTIBAND + "\n")
+    if not switched_off(_read(folder / INCLUDE)):
+        changed = _write_if_changed(folder / INCLUDE, MULTIBAND + "\n") or changed
+    for name in RETIRED:
+        if (folder / name).exists():
+            (folder / name).unlink()
+            changed = True
     text = config.read_text(encoding="utf-8-sig")
     new = with_chain(text)
     if section(text) != section(new):
@@ -226,15 +172,14 @@ def ensure(config: Path | None = None) -> bool | None:
 
 
 def switch(config: Path) -> int:
-    """Print the tray switches as ``on = 1`` when both are on, else ``on = 0``: the
-    ``owner_switch`` of ``checks/speaker-levels.toml``, which measures the whole chain, so
-    the check is not red while the owner has either compressor off on purpose. Exits 1,
-    printing no ``on``, where Equalizer APO is not installed, which devkit's
-    ``acceptance.py`` reads as on, so the check still runs."""
+    """Print the tray switch as ``on = 1`` or ``on = 0``: the ``owner_switch`` of
+    ``checks/speaker-levels.toml``, so the check is not red while the owner has the
+    compressor off on purpose. Exits 1, printing no ``on``, where Equalizer APO is not
+    installed, which devkit's ``acceptance.py`` reads as on, so the check still runs."""
     if not config.exists():
         print(f"{config}: not found")
         return 1
-    off = any(switched_off(_read(config.parent / include)) for include, _, _ in SWITCHES)
+    off = switched_off(_read(config.parent / INCLUDE))
     print(f"on = {0 if off else 1}")
     return 0
 
