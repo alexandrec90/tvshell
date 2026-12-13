@@ -235,7 +235,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 
 It also re-applies two patches to third-party Kodi add-ons on every start, because an
 add-on update overwrites them (`EnsureAddonPatches`): SlyGuy's bandwidth cap accepting
-decimals, and a browser User-Agent for CBC Radio, whose server stalls Python's default
+decimals, SlyGuy keeping the lowest stream when none is under the cap (unpatched, a cap
+below the lowest stream kept every stream, so 0.5 under Pluto's lowest 0.7 lifted the cap),
+and a browser User-Agent for CBC Radio, whose server stalls Python's default
 one. A patch whose target code has changed logs an ERROR, since it then does nothing.
 
 ## Logging and the runtime health check

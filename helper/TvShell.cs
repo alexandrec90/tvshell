@@ -2956,6 +2956,7 @@ static class Program {
         if (mode == "pick-tv") return TvDisplay.Cli(args);
         if (mode == "desk-area") return DeskArea.Cli(args);
         if (mode == "plan-primary") return DeskPrimary.PlanCli(args);
+        if (mode == "patch-addons") return PatchAddonsCli(args);
         if (mode == "blank-steam") return BlankSteam.Cli(args);
         if (mode == "pad-keys") return PadKeys.Cli(args);
         if (mode == "desk-key") return DeskKeys.Cli(args);
@@ -4031,20 +4032,44 @@ class Helper : Form {
     // Fixes to third-party Kodi add-ons, re-applied on every start because an add-on update
     // overwrites them. Each is independent: a missing add-on skips only its own patch.
     static void EnsureAddonPatches() {
+        EnsureAddonPatches(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Kodi\addons"));
+    }
+
+    // `patch-addons <addons dir>`: apply the patches to the add-ons under that directory (the tests' fakes).
+    static int PatchAddonsCli(string[] args) {
+        if (args.Length != 2) return 254;
+        EnsureAddonPatches(args[1]);
+        return 0;
+    }
+
+    static void EnsureAddonPatches(string addons) {
         // SlyGuy's bandwidth cap only accepts whole Mbit/s; allow decimals (cap is 0.7 = Pluto's lowest stream).
-        PatchAddon("SlyGuy decimal bandwidth cap", @"script.module.slyguy\resources\modules\slyguy\gui.py",
+        PatchAddon(addons, "SlyGuy decimal bandwidth cap", @"script.module.slyguy\resources\modules\slyguy\gui.py",
             "'max_bandwidth': settings.getInt('max_bandwidth', 0),",
             "'max_bandwidth': float(settings.get('max_bandwidth', 0) or 0),");
+        // With no HLS stream under the cap, SlyGuy removed none and the player chose from all of them:
+        // a cap below Pluto's lowest stream (0.5 under 0.7, 2026-12-11) lifted the cap instead of
+        // lowering it. Then keep the lowest-bandwidth compatible stream(s) instead.
+        PatchAddon(addons, "SlyGuy lowest stream under a too-low cap", @"script.module.slyguy\resources\lib\proxy.py",
+            "        elif any(x['compatible'] and x['res_ok'] for x in streams):\n" +
+            "            # skip quality, remove non-ok streams\n",
+            "        elif any(x['compatible'] for x in streams):\n" +
+            "            # skip quality, remove non-ok streams\n" +
+            "            # TvShell: nothing under the cap keeps the lowest stream, not every stream\n" +
+            "            if not any(x['compatible'] and x['res_ok'] for x in streams):\n" +
+            "                lowest = min(x['bandwidth'] for x in streams if x['compatible'])\n" +
+            "                for x in streams:\n" +
+            "                    x['res_ok'] = x['compatible'] and x['bandwidth'] == lowest\n");
         // CBC's server stalls requests that identify as Python, so the CBC Radio add-on hangs forever.
         // Make it identify as a browser (and give up after 20 s instead of never).
-        PatchAddon("CBC Radio browser identity", @"plugin.audio.cbcradio\now_playing.py",
+        PatchAddon(addons, "CBC Radio browser identity", @"plugin.audio.cbcradio\now_playing.py",
             "response = urllib.request.urlopen(url)",
             "response = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'}), timeout=20)");
     }
 
-    static void PatchAddon(string name, string relative, string from, string to) {
+    static void PatchAddon(string addons, string name, string relative, string from, string to) {
         try {
-            var f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Kodi\addons", relative);
+            var f = Path.Combine(addons, relative);
             if (!File.Exists(f)) { Cfg.Log("add-on patch " + name + ": add-on not installed"); return; }
             var t = File.ReadAllText(f);
             if (t.Contains(from)) { File.WriteAllText(f, t.Replace(from, to)); Cfg.Log("add-on patch " + name + ": re-applied"); }

@@ -37,7 +37,6 @@ Helper.Describe
 Helper.Desk
 Helper.DisplayList
 Helper.DrawTrayIcon
-Helper.EnsureAddonPatches
 Helper.Fault
 Helper.FocusIsOnDesk
 Helper.FocusIsOnTv
@@ -57,7 +56,6 @@ Helper.OnPadReport
 Helper.OnPower
 Helper.OnSession
 Helper.PadToKeys
-Helper.PatchAddon
 Helper.RememberDeskWindow
 Helper.RetakeFromBlankSteam
 Helper.ReturnToDesk

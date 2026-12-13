@@ -5,7 +5,8 @@ JSON value, in the shared module's profile. Settings owned by the shared module 
 to every SlyGuy add-on. **Close Kodi first**: the add-ons keep settings in memory and
 write them back.
 
-    python -m tvshell.slyguy set max_bandwidth 0.7     # Mbit/s cap on stream quality
+    python -m tvshell.slyguy set max_bandwidth 0.7     # Mbit/s cap on stream quality; below a
+                                                       # channel's lowest stream, that one plays
     python -m tvshell.slyguy delete max_height
     python -m tvshell.slyguy list
     python -m tvshell.slyguy ensure                # store what REQUIRED says; every deploy does
