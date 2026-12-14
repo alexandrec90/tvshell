@@ -16,6 +16,11 @@ and, unbounded, whether the window held the case at all:
     screens_off_periods = <times Windows switched the screens off>
     tv_fixes = <TV resolution fixes of either way>
 
+and the fault itself, as only the owner can see it:
+
+    owner_marked_wrong_wakes = <marks taken from the tray's "A desk monitor woke with a
+                                wrong picture">
+
     python desk_wake.py report <helper log dir> <idle-off log> [--since-file <file> ...]
 
 Only the last 24 hours count, cut at the newest `--since-file` (the installed helper, the
@@ -38,6 +43,9 @@ SCREENS_OFF = "Windows turned the displays off or dimmed"
 SCREENS_ON = "Windows turned the displays on"
 TV_FIX = re.compile(r"^the TV is at \d+x\d+, at -?\d+,-?\d+(?: \((.*)\))?$")
 WHOLE_LAYOUT = "SetDisplayConfig, the whole layout"
+# The ERROR the tray's "A desk monitor woke with a wrong picture" logs: the owner saw it on the
+# glass. Must match `Mark.DeskWokeWrong` and the mark's ERROR in helper/TvShell.cs.
+WOKE_WRONG = "problem marked on the TV (the tray menu: a desk monitor woke with a wrong picture)"
 WINDOW = timedelta(hours=24)
 
 
@@ -87,7 +95,7 @@ def screens_off(
 def measure(
     helper_lines: Iterable[str], idle_lines: Iterable[str], since: datetime, now: datetime
 ) -> dict[str, int]:
-    """The four readings, by name. Pure."""
+    """The five readings, by name. Pure."""
     events = helper_events(helper_lines, since)
     periods = screens_off(events, now)
     offs = ddc_offs(idle_lines, since)
@@ -97,6 +105,7 @@ def measure(
         "whole_layout_tv_fixes": sum(f.group(1) == WHOLE_LAYOUT for f in fixes),
         "screens_off_periods": len(periods),
         "tv_fixes": len(fixes),
+        "owner_marked_wrong_wakes": sum(m.startswith(WOKE_WRONG) for _, m in events),
     }
 
 
