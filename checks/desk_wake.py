@@ -67,7 +67,9 @@ def ddc_offs(lines: Iterable[str], since: datetime) -> list[datetime]:
     return found
 
 
-def screens_off(events: list[tuple[datetime, str]], now: datetime) -> list[tuple[datetime, datetime]]:
+def screens_off(
+    events: list[tuple[datetime, str]], now: datetime
+) -> list[tuple[datetime, datetime]]:
     """`(off, on)` periods Windows had the screens off; one still open ends at `now`. Pure."""
     periods = []
     start = None

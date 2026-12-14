@@ -40,7 +40,9 @@ IDLE_NIGHT = """\
 """
 
 # The same night with both fixes: the idle script's off 30 s before Windows', and the TV alone.
-HELPER_FIXED = HELPER_NIGHT.replace("SetDisplayConfig, the whole layout", "ChangeDisplaySettingsEx, the TV alone")
+HELPER_FIXED = HELPER_NIGHT.replace(
+    "SetDisplayConfig, the whole layout", "ChangeDisplaySettingsEx, the TV alone"
+)
 IDLE_FIXED = IDLE_NIGHT.replace("02:38:06 idle 604.734s", "02:37:17 idle 570.201s")
 
 
@@ -103,7 +105,10 @@ def test_since_is_the_latest_of_a_day_ago_and_each_file(tmp_path):
     assert desk_wake.since_of([], NOW) == NOW - timedelta(hours=24)
     assert desk_wake.since_of([tmp_path / "missing.exe"], NOW) == NOW - timedelta(hours=24)
     older, newer = tmp_path / "TvShell.exe", tmp_path / "monitor-idle-off.ps1"
-    for path, when in ((older, datetime(2026, 12, 14, 9, 0)), (newer, datetime(2026, 12, 14, 10, 0))):
+    for path, when in (
+        (older, datetime(2026, 12, 14, 9, 0)),
+        (newer, datetime(2026, 12, 14, 10, 0)),
+    ):
         path.write_bytes(b"")
         os.utime(path, (when.timestamp(), when.timestamp()))
     assert desk_wake.since_of([older, newer], NOW) == datetime(2026, 12, 14, 10, 0)
