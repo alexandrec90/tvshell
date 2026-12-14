@@ -6,6 +6,7 @@ off, and a TV resolution fix that re-applied the whole layout, and nothing else.
 
 import importlib.util
 import os
+import re
 import sys
 import tomllib
 from datetime import datetime, timedelta
@@ -56,6 +57,7 @@ def test_the_night_the_dell_woke_half_width_counts_both_causes():
         "whole_layout_tv_fixes": 1,
         "screens_off_periods": 1,
         "tv_fixes": 1,
+        "owner_marked_wrong_wakes": 0,
     }
 
 
@@ -65,6 +67,7 @@ def test_the_fixed_night_counts_neither():
         "whole_layout_tv_fixes": 0,
         "screens_off_periods": 1,
         "tv_fixes": 1,
+        "owner_marked_wrong_wakes": 0,
     }
 
 
@@ -92,6 +95,7 @@ def test_another_roles_lines_do_not_count():
         "whole_layout_tv_fixes": 0,
         "screens_off_periods": 0,
         "tv_fixes": 0,
+        "owner_marked_wrong_wakes": 0,
     }
 
 
@@ -128,7 +132,40 @@ def test_report_reads_both_helper_logs_and_the_idle_log(tmp_path, capsys):
         "whole_layout_tv_fixes = 2",
         "screens_off_periods = 1",
         "tv_fixes = 2",
+        "owner_marked_wrong_wakes = 0",
     ]
+
+
+# The ERROR the helper logs when the owner picks the tray's desk item, as Mark.Now's caller
+# writes it: the Dell's picture is on the glass, and this is the only record of it.
+WOKE_WRONG_LINE = (
+    "2026-12-14 11:12:00.000 ERROR helper[26056] problem marked on the TV (the tray menu: a desk"
+    " monitor woke with a wrong picture): the screenshots and the last of the trace and logs"
+    " are in C:\\Users\\x\\AppData\\Local\\TvShell\\marks\\20261214-111200\n"
+)
+
+
+def test_the_owners_mark_of_a_wrong_wake_counts():
+    found = measured(HELPER_FIXED + WOKE_WRONG_LINE, IDLE_FIXED)
+    assert found["owner_marked_wrong_wakes"] == 1
+    assert found["ddc_off_while_screens_off"] == 0
+
+
+def test_another_mark_is_not_a_wrong_wake():
+    other = WOKE_WRONG_LINE.replace(
+        "the tray menu: a desk monitor woke with a wrong picture", "the tray menu"
+    )
+    assert measured(other, "")["owner_marked_wrong_wakes"] == 0
+
+
+def test_the_helpers_tray_item_logs_what_the_check_counts():
+    """The text lives in two languages; a rename on one side would silently read zero."""
+    source = (REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
+    const = re.search(r'const string DeskWokeWrong = "([^"]+)";', source)
+    assert const is not None, "Mark.DeskWokeWrong is gone from helper/TvShell.cs"
+    assert "markWanted = Mark.DeskWokeWrong" in source
+    assert 'Cfg.Error("problem marked on the TV (" + why + ")' in source
+    assert desk_wake.WOKE_WRONG == f"problem marked on the TV ({const.group(1)})"
 
 
 def test_missing_logs_read_as_empty(tmp_path, capsys):

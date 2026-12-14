@@ -2427,6 +2427,8 @@ static class Mark {
     public static readonly string Dir = Path.Combine(Cfg.Dir, "marks");
     public const long Tail = 3L * 1024 * 1024;
     public const int ShotsKept = 30;
+    // A mark's `why` from the tray's desk item; checks/desk_wake.py matches this text.
+    public const string DeskWokeWrong = "the tray menu: a desk monitor woke with a wrong picture";
     public static string Now(string marksDir, string shotsDir, int shots, long tail, string why, string[] files, Rectangle tv) {
         var at = DateTime.Now;
         if (tv.Width > 0 && tv.Height > 0) Shots.Save(Shots.Name(shotsDir, "mark", at), tv, Shots.Keep);
@@ -3962,6 +3964,10 @@ class Helper : Form {
             new ToolStripMenuItem("Open log", null, (s, e) => { try { Process.Start("notepad.exe", Cfg.LogFile); } catch { } }),
             // The same as Minus and Plus held on the controller (Mark); the next tick takes it.
             new ToolStripMenuItem("Mark a problem on the TV now", null, (s, e) => { markWanted = "the tray menu"; }),
+            // The owner's own eyes on the desk: nothing on the PC can see a Dell that wakes from
+            // standby showing half its picture (2026-12-14), so this mark is the only record of
+            // it, and the dell-wake check counts it (checks/desk_wake.py, Mark.DeskWokeWrong).
+            new ToolStripMenuItem("A desk monitor woke with a wrong picture", null, (s, e) => { markWanted = Mark.DeskWokeWrong; }),
             new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (s, e) => Close()) });
         Icon ico = SystemIcons.Application;
         try { ico = DrawTrayIcon(); } catch { }
@@ -4901,7 +4907,7 @@ class Helper : Form {
                 // The cue: a chime, and the banner where the person is - the TV for the
                 // controller, the desk for the tray menu.
                 if (!Cue.Sound(Cue.Chime)) Cfg.Warn("mark taken, but its chime could not play (" + Cue.Chime + ")");
-                var cueOn = why == "the tray menu" || tvNow == null ? Desk().Bounds : tvNow.Bounds;
+                var cueOn = why.StartsWith("the tray menu", StringComparison.Ordinal) || tvNow == null ? Desk().Bounds : tvNow.Bounds;
                 Cue.Show(cueOn, "Problem marked. The last few minutes are saved for the fix.", 4000);
             }
             if ((DateTime.Now - lastUdpCount).TotalSeconds >= 5) {
