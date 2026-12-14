@@ -1,9 +1,11 @@
-"""The desk monitor's standby while the TV plays (``DeskBlank`` in helper/TvShell.cs).
+"""The desk monitors' standby when idle (``DeskBlank`` in helper/TvShell.cs).
 
 Which app holds "display required" cannot be read without admin rights, so a hold is
 inferred: the monitor timeout has passed by ``Grace`` (30 s) with no input and Windows still
 reports the displays on. Regression: the first version read the system execution state,
 which shows only the caller's own requests, so it never saw Kodi's hold and never acted.
+``Lead`` (30 s) before the timeout, the desk monitors but the primary go first: the second
+Dell stays lit when Windows switches the screens off.
 The cases run through the exe's ``desk-blank`` mode, whose exit code is the answer.
 """
 
@@ -16,10 +18,12 @@ from pathlib import Path
 
 import pytest
 
-LEAVE, OFF, ON = 0, 1, 2
+LEAVE, OFF, ON, OFF_EARLY = 0, 1, 2, 3
+NONE, EARLY, ALL = 0, 1, 2  # what is in our standby: nothing, the desk but the primary, all
 BAD = 254
 TIMEOUT = 600  # the power plan's 10-minute monitor timeout
 GRACE = 30
+LEAD = 30
 # Windows' own powercfg by absolute path, never whatever "powercfg" PATH resolves to (S607).
 POWERCFG = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "powercfg.exe")
 
@@ -36,6 +40,9 @@ COVERS = (
     "DeskBlank.Power",
     "DeskBlank.OnePower",
     "DeskBlank.Combine",
+    "DeskBlank.ParseStage",
+    "DeskBlank.EarlyScreens",
+    "DeskBlank.HasEarly",
     "DeskBlank.TimeoutSeconds",
     "DeskBlank.IdleSeconds",
     "mode:desk-blank",
@@ -51,51 +58,75 @@ def run(exe: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def plan(
     exe: Path,
     idle: float,
-    blanked: bool,
+    stage: int,
     display_on: bool,
     game_on_desk: bool = False,
     timeout: int = TIMEOUT,
+    has_early: bool = True,
 ) -> int:
-    flags = [str(int(b)) for b in (blanked, display_on, game_on_desk)]
-    return run(exe, "plan", str(idle), str(timeout), *flags).returncode
+    flags = [str(int(b)) for b in (display_on, game_on_desk, has_early)]
+    return run(exe, "plan", str(idle), str(timeout), str(stage), *flags).returncode
 
 
 @pytest.mark.parametrize(
-    ("idle", "blanked", "display_on", "game_on_desk", "expected"),
+    ("idle", "stage", "display_on", "game_on_desk", "expected"),
     [
         # Windows turned the displays off itself: nothing is holding them, nothing to do
-        (5000, False, False, False, LEAVE),
-        # just past the timeout Windows may still be switching them off: wait out the grace
-        (TIMEOUT, False, True, False, LEAVE),
-        (TIMEOUT + GRACE - 1, False, True, False, LEAVE),
-        # past timeout and grace and still lit: an app holds them (Kodi, a game)
-        (TIMEOUT + GRACE, False, True, False, OFF),
-        (5000, False, True, False, OFF),
-        (5000, False, True, True, LEAVE),  # a game focused on the desk keeps it on
-        (30, False, True, False, LEAVE),  # someone is at the desk
-        # in standby
-        (5000, True, True, False, LEAVE),  # still idle: nothing to send
-        (5000, True, False, False, LEAVE),  # Windows cut the signal meanwhile: still nobody here
-        (1, True, True, False, ON),  # input at the desk (keyboard, mouse or controller)
-        (1, True, False, False, ON),  # input as Windows is bringing the displays back
+        (5000, NONE, False, False, LEAVE),
+        # regression, 2026-12-14: an "off" sent once Windows had cut the signal left the second
+        # Dell showing half its picture until power-cycled; never then, however idle
+        (TIMEOUT - LEAD, NONE, False, False, LEAVE),
+        (TIMEOUT + 4, NONE, False, False, LEAVE),
+        (30, NONE, True, False, LEAVE),  # someone is at the desk
+        # ahead of Windows' timeout, with the signal up: the second desk monitor alone (the
+        # job of host-scripts' monitor-idle-off.ps1, which raced the helper for that monitor)
+        (TIMEOUT - LEAD - 1, NONE, True, False, LEAVE),
+        (TIMEOUT - LEAD, NONE, True, False, OFF_EARLY),
+        (TIMEOUT, NONE, True, False, OFF_EARLY),
+        (TIMEOUT - LEAD, NONE, True, True, LEAVE),  # a game focused on the desk keeps it on
+        # past timeout and grace and still lit: an app holds them (Kodi, a game); every desk monitor
+        (TIMEOUT + GRACE - 1, EARLY, True, False, LEAVE),
+        (TIMEOUT + GRACE, EARLY, True, False, OFF),
+        (TIMEOUT + GRACE, NONE, True, False, OFF),
+        (5000, NONE, True, False, OFF),
+        (5000, NONE, True, True, LEAVE),  # a game focused on the desk keeps it on
+        # the second desk monitor in standby and Windows cut the signal: nothing more to send
+        (5000, EARLY, False, False, LEAVE),
+        # all in standby
+        (5000, ALL, True, False, LEAVE),  # still idle: nothing to send
+        (5000, ALL, False, False, LEAVE),  # Windows cut the signal meanwhile: still nobody here
+        # input at the desk (keyboard, mouse or controller), the signal up or coming back
+        (1, ALL, True, False, ON),
+        (1, ALL, False, False, ON),
+        (1, EARLY, True, False, ON),
+        (1, EARLY, False, False, ON),
     ],
 )
-def test_plan(exe, idle, blanked, display_on, game_on_desk, expected):
-    assert plan(exe, idle, blanked, display_on, game_on_desk) == expected
+def test_plan(exe, idle, stage, display_on, game_on_desk, expected):
+    assert plan(exe, idle, stage, display_on, game_on_desk) == expected
+
+
+def test_with_one_desk_monitor_nothing_goes_ahead_of_windows(exe):
+    # The primary is left to Windows' own timeout: a DDC "off" to it once its signal was cut
+    # left it cycling its colour self-test (2026-12-11).
+    assert plan(exe, TIMEOUT - LEAD, NONE, display_on=True, has_early=False) == LEAVE
+    assert plan(exe, TIMEOUT + GRACE, NONE, display_on=True, has_early=False) == OFF
 
 
 def test_a_never_timeout_never_blanks_and_wakes_a_blanked_desk(exe):
     # The power plan set to never turn the monitor off, or the tray toggle off (which passes 0).
-    assert plan(exe, 5000, blanked=False, display_on=True, timeout=0) == LEAVE
-    assert plan(exe, 5000, blanked=True, display_on=True, timeout=0) == ON
+    assert plan(exe, 5000, NONE, display_on=True, timeout=0) == LEAVE
+    assert plan(exe, 5000, ALL, display_on=True, timeout=0) == ON
+    assert plan(exe, 5000, EARLY, display_on=True, timeout=0) == ON
 
 
 @pytest.mark.parametrize(
     "args",
     [
-        ("plan", "x", "600", "0", "1", "0"),
-        ("plan", "5", "600", "0", "2", "0"),
-        ("plan", "5", "600", "0", "1"),
+        ("plan", "x", "600", "0", "1", "0", "1"),
+        ("plan", "5", "600", "0", "2", "0", "1"),
+        ("plan", "5", "600", "3", "1", "0", "1"),  # no such stage
+        ("plan", "5", "600", "0", "1", "0"),
         ("display-state", "x"),
         ("nope",),
         (),
@@ -126,29 +157,38 @@ def test_is_game(exe, path, name, configured, expected):
     assert run(exe, "game", path, name, configured).returncode == expected
 
 
-# Step against scripted DDC replies: Off sets standby (one reply); On sets on, then reads back
-# (two replies: the set, the read). 1 = done / reads on, -1 = refused, 4 = standby.
+# Step against scripted DDC replies: an off sets standby (one reply); On sets on, then reads
+# back (two replies: the set, the read). 1 = done / reads on, -1 = refused, 4 = standby.
+# `early` is which monitors each call went to: 1 the desk but the primary, 0 every desk monitor.
 @pytest.mark.parametrize(
-    ("act", "blanked", "replies", "left_blanked"),
+    ("act", "stage", "replies", "left", "early"),
     [
-        (OFF, 0, ["1"], 1),
-        (OFF, 0, ["-1"], 0),  # a monitor without DDC/CI simply stays on
-        (ON, 1, ["1", "1"], 0),
-        (ON, 1, ["1", "-1"], 1),  # unconfirmed wake: still blanked, retried next tick
-        (ON, 1, ["1", "4"], 1),  # reads back as standby: retried
-        (LEAVE, 1, ["1"], 1),
-        (LEAVE, 0, ["1"], 0),
+        (OFF_EARLY, NONE, ["1"], EARLY, "1"),
+        (OFF_EARLY, NONE, ["-1"], NONE, "1"),  # a monitor without DDC/CI simply stays on
+        (OFF, NONE, ["1"], ALL, "0"),
+        (OFF, EARLY, ["1"], ALL, "0"),  # held on: the primary joins the second
+        (OFF, EARLY, ["-1"], EARLY, "0"),
+        (OFF, NONE, ["-1"], NONE, "0"),
+        (ON, ALL, ["1", "1"], NONE, "0,0"),
+        # the wake goes only to what went to standby: the primary was left to Windows
+        (ON, EARLY, ["1", "1"], NONE, "1,1"),
+        (ON, ALL, ["1", "-1"], ALL, "0,0"),  # unconfirmed wake: still in standby, retried next tick
+        (ON, EARLY, ["1", "4"], EARLY, "1,1"),  # reads back as standby: retried
+        (LEAVE, ALL, ["1"], ALL, ""),
+        (LEAVE, NONE, ["1"], NONE, ""),
     ],
 )
-def test_step(exe, act, blanked, replies, left_blanked):
-    assert run(exe, "step", str(act), str(blanked), *replies).returncode == left_blanked
+def test_step(exe, act, stage, replies, left, early):
+    done = run(exe, "step", str(act), str(stage), *replies)
+    assert done.returncode == left, done.stdout
+    assert done.stdout.strip() == f"early={early}"
 
 
 SLOW_MS = 3000  # one DDC/CI call while a monitor wakes from standby
 
 
-def begin(exe: Path, act: int, blanked: int, *replies: str) -> tuple[int, dict[str, int]]:
-    done = run(exe, "begin", str(act), str(blanked), str(SLOW_MS), *replies)
+def begin(exe: Path, act: int, stage: int, *replies: str) -> tuple[int, dict[str, int]]:
+    done = run(exe, "begin", str(act), str(stage), str(SLOW_MS), *replies)
     said = {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", done.stdout)}
     return done.returncode, said
 
@@ -157,17 +197,18 @@ def begin(exe: Path, act: int, blanked: int, *replies: str) -> tuple[int, dict[s
 # inside Step, and a focus change reached the helper 11 s late (an ERROR). Begin returns at
 # once and the DDC/CI calls run on a worker; the outcome is Step's, delivered when it is done.
 @pytest.mark.parametrize(
-    ("act", "blanked", "replies", "left_blanked"),
+    ("act", "stage", "replies", "left"),
     [
-        (ON, 1, ["1", "1"], 0),
-        (ON, 1, ["1", "4"], 1),  # unconfirmed wake: still blanked, retried next tick
-        (OFF, 0, ["1"], 1),
-        (OFF, 0, ["-1"], 0),
+        (ON, ALL, ["1", "1"], NONE),
+        (ON, ALL, ["1", "4"], ALL),  # unconfirmed wake: still in standby, retried next tick
+        (OFF, NONE, ["1"], ALL),
+        (OFF, NONE, ["-1"], NONE),
+        (OFF_EARLY, NONE, ["1"], EARLY),
     ],
 )
-def test_begin_returns_before_a_slow_monitor_answers(exe, act, blanked, replies, left_blanked):
-    code, said = begin(exe, act, blanked, *replies)
-    assert code == left_blanked, said
+def test_begin_returns_before_a_slow_monitor_answers(exe, act, stage, replies, left):
+    code, said = begin(exe, act, stage, *replies)
+    assert code == left, said
     assert said["started"] == 1
     assert said["returned_ms"] < SLOW_MS // 3, said  # the caller's thread is never held
     assert said["second"] == 0, said  # one step at a time: the next tick does not pile on
@@ -175,13 +216,18 @@ def test_begin_returns_before_a_slow_monitor_answers(exe, act, blanked, replies,
 
 
 def test_begin_starts_nothing_to_leave(exe):
-    code, said = begin(exe, LEAVE, 1, "1")
-    assert (code, said["started"], said["second"]) == (0, 0, 0)
+    code, said = begin(exe, LEAVE, ALL, "1")
+    assert (code, said["started"], said["second"]) == (ALL, 0, 0)
 
 
 @pytest.mark.parametrize(
     "args",
-    [("begin", "3", "0", "0", "1"), ("begin", "1", "0", "x", "1"), ("begin", "1", "0", "0")],
+    [
+        ("begin", "4", "0", "0", "1"),
+        ("begin", "1", "3", "0", "1"),
+        ("begin", "1", "0", "x", "1"),
+        ("begin", "1", "0", "0"),
+    ],
 )
 def test_begin_bad_arguments(exe, args):
     assert run(exe, *args).returncode == BAD
@@ -189,7 +235,7 @@ def test_begin_bad_arguments(exe, args):
 
 @pytest.mark.parametrize(
     "args",
-    [("step", "3", "0", "1"), ("step", "1", "2", "1"), ("step", "1", "0", "x"), ("step", "1", "0")],
+    [("step", "4", "0", "1"), ("step", "1", "3", "1"), ("step", "1", "0", "x"), ("step", "1", "0")],
 )
 def test_step_bad_arguments(exe, args):
     assert run(exe, *args).returncode == BAD
@@ -227,9 +273,16 @@ def test_read_reports_the_live_inputs(exe):
     # its signal on), so either outcome passes, but a reply must be a real power mode.
     done = run(exe, "read")
     assert done.returncode in (0, 255), done.stdout + done.stderr
-    found = re.fullmatch(r"power=(-?\d+) timeout=(\d+) idle=(\d+)", done.stdout.strip())
+    found = re.fullmatch(
+        r"power=(-?\d+) timeout=(\d+) idle=(\d+) desk=(\d+) early=(\d+) has_early=([01])",
+        done.stdout.strip(),
+    )
     assert found, done.stdout
     assert (done.returncode == 0) == (1 <= int(found.group(1)) <= 5)
+    # The monitors that go ahead of Windows are the desk's, less the primary when it is one.
+    desk, early = int(found.group(4)), int(found.group(5))
+    assert early in (desk, desk - 1), done.stdout
+    assert found.group(6) == str(int(early > 0))
     query = subprocess.run(  # noqa: S603 - Windows' powercfg by absolute path, fixed arguments
         [POWERCFG, "/q", "SCHEME_CURRENT", "SUB_VIDEO", "VIDEOIDLE"],
         capture_output=True,

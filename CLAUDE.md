@@ -82,7 +82,8 @@ mode that is not in its mode list (852x480, the default it picked for the plasma
 
 **The desk is every display but the TV** (`DeskArea`): since 2026-12-10 there are two Dell
 desk monitors beside the plasma. The mouse is confined to the rectangle around them all,
-a window on either counts as on the desk, and both go to standby together. With no TV
+a window on either counts as on the desk, and the helper alone switches both to standby
+(`DeskBlank`, below). With no TV
 found, only the primary display is the desk. Things placed on the desk (the game moved
 there, a window sent off the TV) still go to the primary display. With three displays
 `DeskPrimary` does nothing, so a boot that makes the TV primary is not undone.
@@ -220,12 +221,20 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   tray toggle turns that off, and a window that refuses the move or keeps returning
   is left alone after three tries.
 
-- **The desk monitor sleeps while the TV plays** (`DeskBlank`). A playing app holds
+- **The desk monitors sleep when idle, even while the TV plays** (`DeskBlank`). A playing app holds
   "display required", so Windows' monitor timeout never fires. Who holds it cannot be read
   without admin (the execution state shows only the caller's own requests), so a hold is
   inferred: the timeout has passed by 30 s with no keyboard, mouse or controller input and
   Windows still reports the displays on. Every desk monitor then goes to DDC/CI standby and
-  wakes at the next input; the display layout is never touched. The DDC/CI calls run on a
+  wakes at the next input; the display layout is never touched. Ahead of that, 30 s before
+  the timeout (`Lead`), the desk monitors but the primary go to standby alone (stage `Early`):
+  the second Dell, on the Intel output, stays lit when Windows switches the screens off. That
+  was host-scripts' `monitor-idle-off.ps1` until 2026-12-14, and two programs sending one
+  monitor power commands raced: its wake reached nothing. **Never once Windows has switched
+  the screens off:** a DDC "off" after Windows had cut the signal left the primary cycling its
+  colour self-test (2026-12-11) and the second Dell showing the left half of its picture
+  stretched (2026-12-14), each until its power button. A wake goes only to the monitors the
+  stage put in standby, retried until they read back as on. The DDC/CI calls run on a
   worker (`DeskBlank.Begin`): a wake from standby held the helper's thread 19.7 s on
   2026-12-13, and focus changes reached it 11 s late. **Open question:** once,
   the Dell U2412M left in standby for three hours reported itself on after the wake but

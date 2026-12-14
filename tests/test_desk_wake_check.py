@@ -71,6 +71,17 @@ def test_the_fixed_night_counts_neither():
     }
 
 
+def test_the_helpers_own_standby_after_windows_cut_the_signal_counts():
+    # DeskBlank took over the idle script's job: its standby lines count as the script's did.
+    helper = (
+        "2026-12-14 10:00:00.000 INFO  helper[1] Windows turned the displays off or dimmed\n"
+        "2026-12-14 10:00:19.000 INFO  helper[1] desk idle, ahead of Windows' timeout -> second desk monitor to standby\n"
+        "2026-12-14 10:30:00.000 INFO  helper[1] Windows turned the displays on\n"
+        "2026-12-14 11:00:00.000 INFO  helper[1] desk idle, ahead of Windows' timeout -> second desk monitor to standby\n"
+    )
+    assert measured(helper, "")["ddc_off_while_screens_off"] == 1
+
+
 def test_an_off_with_no_monitor_switched_does_not_count():
     idle = "2026-12-14 03:00:00 idle 603.359s -> off: \n"
     assert measured(HELPER_NIGHT, idle)["ddc_off_while_screens_off"] == 0
