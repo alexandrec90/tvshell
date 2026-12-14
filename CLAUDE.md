@@ -61,7 +61,12 @@ Windows keeps a layout for each set of monitors, and a new set starts from a mod
 picks: the second Dell (2026-12-10) made one with the plasma at 1024x768, which it shows
 with the right side off the screen, while every window the helper placed fitted it. When
 the TV is in another mode the helper sets it back, keeping the TV's edge against the desk,
-through `SetDisplayConfig` and then `ChangeDisplaySettingsEx`, each read back; three times
+through `ChangeDisplaySettingsEx` on the TV alone and then `SetDisplayConfig`, each read
+back (`TvAloneFirst`). `SetDisplayConfig` re-applies every display's path: the drill doing
+that at 06:30 on 2026-12-14, the desk asleep, was followed by the second Dell (the Intel
+output) waking with the left half of its picture stretched, until it was power-cycled. It
+goes first only when the TV is in a mode it does not list (852x480), which
+`ChangeDisplaySettingsEx` refuses. Three times
 in ten minutes and it leaves it with an ERROR. Without `mode=` it never touches the TV's
 resolution. `verify` checks it, and its drill puts the TV in 1024x768 for real.
 

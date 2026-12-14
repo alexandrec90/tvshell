@@ -35,6 +35,7 @@ COVERS = (
     "TvMode.Plan",
     "TvMode.Place",
     "TvMode.DrillSize",
+    "TvMode.TvAloneFirst",
     "TvMode.Cli",
     "mode:tv-mode",
     "TvDisplay.Load",
@@ -157,6 +158,36 @@ def test_drill_size(exe, wanted, listed, expected):
     done = tv_mode(exe, "drill-size", wanted, *listed)
     assert done.returncode == 0
     assert done.stdout.strip() == expected
+
+
+ALONE, LAYOUT = 1, 0
+
+
+@pytest.mark.ci_e2e
+@pytest.mark.parametrize(
+    ("now", "listed", "expected"),
+    [
+        # regression: the drill (and a new layout) leave the TV in a mode it lists, and putting
+        # it back re-applied every display's path; on 2026-12-14 the second Dell, asleep on the
+        # Intel output, then woke showing the left half of its picture stretched. The TV alone.
+        ("1024x768", ["1280x768", "1024x768", "800x600"], ALONE),
+        ("1280x768", ["1280x768", "1024x768"], ALONE),
+        # Windows' default for the plasma, not in its list: ChangeDisplaySettingsEx refuses
+        # any change naming the TV then, so the whole layout goes first
+        ("852x480", ["1280x768", "1024x768"], LAYOUT),
+        ("1024x768", [], LAYOUT),
+    ],
+)
+def test_alone_first(exe, now, listed, expected):
+    assert tv_mode(exe, "alone-first", now, *listed).returncode == expected
+
+
+@pytest.mark.ci_e2e
+@pytest.mark.parametrize(
+    "args", [["alone-first"], ["alone-first", "wide"], ["alone-first", "1024x768", "wide"]]
+)
+def test_alone_first_with_bad_arguments_is_an_error(exe, args):
+    assert tv_mode(exe, *args).returncode == BAD
 
 
 @pytest.mark.ci_e2e

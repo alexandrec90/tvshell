@@ -441,26 +441,41 @@ static class TvMode {
         var others = Screen.AllScreens.Where(s => s.DeviceName != tv.DeviceName).Select(s => s.Bounds).ToArray();
         var at = Place(tv.Bounds, others, Wanted);
         Cfg.Warn("the TV is at " + Text(tv.Bounds.Size) + ", tv.cfg wants " + Text(Wanted) + " -> setting it, at " + at.X + "," + at.Y);
-        string problem = Apply(tv.DeviceName, at);
+        string how;
+        string problem = Apply(tv.DeviceName, at, out how);
         if (problem != null) { Cfg.Error("could not set the TV to " + Text(Wanted) + ": " + problem); return 1; }
-        Cfg.Log("the TV is at " + Text(Wanted) + ", at " + at.X + "," + at.Y);
+        Cfg.Log("the TV is at " + Text(Wanted) + ", at " + at.X + "," + at.Y + " (" + how + ")");
         return 2;
     }
 
-    // Two ways, the first that leaves the TV at the wanted size. SetDisplayConfig first, since
-    // ChangeDisplaySettingsEx refuses any change naming the TV while Windows has it in a mode that
-    // is not in its mode list (852x480, DeskPrimary). The TV's path is told to let Windows pick
-    // the signal timing for the new desktop size, or the GPU would scale 1280 pixels into the old
-    // 1024-wide signal. ChangeDisplaySettingsEx second: it is what set the plasma right by hand on
-    // 2026-12-10. Each is read back. null when the TV is at the wanted size.
-    static string Apply(string gdiName, Point at) {
-        string first = ViaDisplayConfig(gdiName, at);
+    public const string TvAloneWay = "ChangeDisplaySettingsEx, the TV alone";
+    public const string LayoutWay = "SetDisplayConfig, the whole layout";
+
+    // Pure: whether to change the TV alone first (ChangeDisplaySettingsEx) rather than re-apply
+    // the whole layout (SetDisplayConfig): when the TV's mode now is one of its own listed modes.
+    // SetDisplayConfig re-applies every display's path, and a deploy's drill doing that at 06:30
+    // on 2026-12-14, with the desk asleep, was followed by the second Dell (on the Intel output)
+    // waking with the left half of its picture stretched across the screen until power-cycled.
+    // ChangeDisplaySettingsEx refuses any change naming the TV while Windows has it in a mode
+    // that is not in its list (852x480, DeskPrimary), so then the whole layout goes first.
+    public static bool TvAloneFirst(Size now, Size[] listed) {
+        return !now.IsEmpty && listed.Contains(now);
+    }
+
+    // Two ways, the first that leaves the TV at the wanted size, in TvAloneFirst's order. Each is
+    // read back. `how` names the way that was tried last. null when the TV is at the wanted size.
+    static string Apply(string gdiName, Point at, out string how) {
+        bool alone = TvAloneFirst(SizeNow(gdiName), Listed(gdiName));
+        string first = alone ? ViaDisplaySettings(gdiName, at) : ViaDisplayConfig(gdiName, at);
+        how = alone ? TvAloneWay : LayoutWay;
         if (first == null && SizeNow(gdiName) == Wanted) return null;
-        string second = ViaDisplaySettings(gdiName, at);
+        string second = alone ? ViaDisplayConfig(gdiName, at) : ViaDisplaySettings(gdiName, at);
+        how = alone ? LayoutWay : TvAloneWay;
         var now = SizeNow(gdiName);
         if (second == null && now == Wanted) return null;
-        return "SetDisplayConfig: " + (first ?? "accepted, but the TV is not at that size")
-            + "; ChangeDisplaySettingsEx: " + (second ?? "accepted, but the TV is not at that size")
+        string settings = alone ? first : second, config = alone ? second : first;
+        return "ChangeDisplaySettingsEx: " + (settings ?? "accepted, but the TV is not at that size")
+            + "; SetDisplayConfig: " + (config ?? "accepted, but the TV is not at that size")
             + "; the TV is at " + Text(now);
     }
 
@@ -472,6 +487,8 @@ static class TvMode {
         return src < 0 ? Size.Empty : new Size((int)BitConverter.ToUInt32(modes, src + 16), (int)BitConverter.ToUInt32(modes, src + 20));
     }
 
+    // The TV's path is told to let Windows pick the signal timing for the new desktop size, or
+    // the GPU would scale 1280 pixels into the old 1024-wide signal.
     // DISPLAYCONFIG_PATH_INFO is 72 bytes: the source's mode index at 12, the target's at 32
     // (0xFFFFFFFF: none, Windows picks one). A source mode: width 16, height 20, x 28, y 32.
     static string ViaDisplayConfig(string gdiName, Point at) {
@@ -499,7 +516,8 @@ static class TvMode {
     }
 
     // The TV's own mode list, at the wanted size: the refresh rate it has now if listed, else 60 Hz,
-    // else the first. Stored in the registry (CDS_UPDATEREGISTRY), so the layout keeps it.
+    // else the first. Stored in the registry (CDS_UPDATEREGISTRY), so the layout keeps it. It is
+    // what set the plasma right by hand on 2026-12-10, and it names the TV alone.
     static string ViaDisplaySettings(string gdiName, Point at) {
         var cur = new N.DEVMODE(); cur.Size = (short)Marshal.SizeOf(typeof(N.DEVMODE));
         N.EnumDisplaySettings(gdiName, -1 /*ENUM_CURRENT_SETTINGS*/, ref cur);
@@ -555,7 +573,8 @@ static class TvMode {
         var home = tv.Bounds.Location;
         Cfg.Log("drill: setting the TV (" + tv.DeviceName + ") to " + Text(fault) + "; the running helper has 15 s to put back " + Text(keep));
         Wanted = fault;
-        string problem = Apply(tv.DeviceName, Place(tv.Bounds, others, fault));
+        string how;
+        string problem = Apply(tv.DeviceName, Place(tv.Bounds, others, fault), out how);
         Wanted = keep;
         if (problem != null) { Cfg.Warn("drill: could not set the TV to " + Text(fault) + ": " + problem); Console.WriteLine("could not set the TV to " + Text(fault) + ": " + problem); return 5; }
         var started = DateTime.Now;
@@ -567,7 +586,7 @@ static class TvMode {
             Console.WriteLine("the helper put the TV back to " + Text(keep) + " after " + took + " s");
             return 0;
         }
-        problem = Apply(tv.DeviceName, home);
+        problem = Apply(tv.DeviceName, home, out how);
         Cfg.Error("drill: the helper did not put the TV back to " + Text(keep) + " within 15 s; the drill put it back itself" + (problem == null ? "" : ", which failed: " + problem));
         Console.WriteLine("the helper did not put the TV back to " + Text(keep) + " within 15 s");
         return 1;
@@ -579,9 +598,17 @@ static class TvMode {
     // exits 0. `tv-mode check`: this PC's TV, read only, against the tv.cfg beside the exe; prints
     // both and exits 0 when they agree or no mode is wanted, 3 when they differ, 4 with no TV.
     // `tv-mode drill-size <wanted WxH> [<listed WxH> ...]`: prints DrillSize as WxH, or "-".
+    // `tv-mode alone-first <now WxH> [<listed WxH> ...]`: exits 1 when TvAloneFirst would change
+    // the TV alone first, 0 when the whole layout goes first.
     // `tv-mode drill`: see Drill. Bad arguments exit 254.
     public static int Cli(string[] args) {
         if (args.Length == 2 && args[1] == "drill") return Drill();
+        if (args.Length >= 3 && args[1] == "alone-first") {
+            var now = Parse(args[2]);
+            var listed = args.Skip(3).Select(Parse).ToArray();
+            if (now.IsEmpty || listed.Any(l => l.IsEmpty)) return 254;
+            return TvAloneFirst(now, listed) ? 1 : 0;
+        }
         if (args.Length >= 3 && args[1] == "drill-size") {
             var wanted = Parse(args[2]);
             var listed = args.Skip(3).Select(Parse).ToArray();

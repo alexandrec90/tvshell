@@ -1,0 +1,32 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# The fault is on the monitor's glass: Windows and the Dell itself both reported a correct
+# 1920x1200 signal while it showed half of it, so nothing on the PC can read it. This counts
+# the two things that touched the sleeping Dell that night, from the helper's log and
+# monitor-idle-off.ps1's (alexandrec90/host-scripts), since the newer of the two was
+# installed. Only the owner, waking the desk after the screens have been off, sees whether
+# the picture came back whole.
+
+request = "The second Dell monitor somehow inherited the plasma TV resolution after being turned off; make the changes so it stops (send the idle script's off before Windows switches the screens off and never after, and fix the TV's resolution without re-applying every display)."
+symptom = "After the monitors turned off overnight, the second Dell (on the Intel output) came back showing the left half of the desktop stretched across its 1920x1200 screen; Win+Ctrl+Shift+B did nothing, turning it off and on fixed it (2026-12-14, screens off 02:37 to 11:11)."
+asked = "2026-12-14"
+# The PC with the TV, the helper and the idle script.
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\desk_wake.py" report "{home}\AppData\Local\TvShell" "{home}\vs-code\host-scripts\logs\monitor-idle-off.log" --since-file "{home}\TvShell\TvShell.exe" --since-file "{home}\vs-code\host-scripts\windows\monitor-idle-off.ps1"',
+]
+
+# No DDC "off" reaching the Dell after Windows had already cut its signal.
+[measure.ddc_off_while_screens_off]
+max = 0
+
+# No TV resolution fix that re-applied every display's path (the TV was in a listed mode
+# each time the drill or a new layout moved it).
+[measure.whole_layout_tv_fixes]
+max = 0
+
+# Printed so the checker can see whether the window held the case: screens_off_periods and
+# tv_fixes are not bounded, since only an idle night and a deploy's drill make them.
