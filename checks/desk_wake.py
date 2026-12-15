@@ -6,8 +6,11 @@ its power button cleared it. Windows and the monitor both reported a correct 192
 signal throughout, so no software can read the fault itself: only the owner sees it.
 Two things had touched that Dell while it slept, and this counts both:
 
-    ddc_off_while_screens_off = <DDC "off" sent by monitor-idle-off.ps1 while Windows had
-                                 the screens off>  (02:38:06, 19 s after Windows' 02:37:47)
+    ddc_off_while_screens_off = <DDC "off" sent to a desk monitor while Windows had the
+                                 screens off>  (02:38:06, 19 s after Windows' 02:37:47)
+
+The "off" was monitor-idle-off.ps1's (host-scripts) that night; the helper's `DeskBlank` has
+since taken its job over, so both its log and the helper's standby lines count.
     whole_layout_tv_fixes = <TV resolution fixes the helper made by re-applying every
                              display's path>  (the deploy's drill, 06:30)
 
@@ -41,6 +44,7 @@ HELPER = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) +\w+ +helper\[\d+
 IDLE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) idle [\d.]+s -> off: (.*)$")
 SCREENS_OFF = "Windows turned the displays off or dimmed"
 SCREENS_ON = "Windows turned the displays on"
+HELPER_STANDBY = "monitor to standby"  # DeskBlank's "-> desk monitor" / "second desk monitor"
 TV_FIX = re.compile(r"^the TV is at \d+x\d+, at -?\d+,-?\d+(?: \((.*)\))?$")
 WHOLE_LAYOUT = "SetDisplayConfig, the whole layout"
 # The ERROR the tray's "A desk monitor woke with a wrong picture" logs: the owner saw it on the
@@ -98,7 +102,7 @@ def measure(
     """The five readings, by name. Pure."""
     events = helper_events(helper_lines, since)
     periods = screens_off(events, now)
-    offs = ddc_offs(idle_lines, since)
+    offs = ddc_offs(idle_lines, since) + [t for t, m in events if m.endswith(HELPER_STANDBY)]
     fixes = [found for _, m in events if (found := TV_FIX.match(m))]
     return {
         "ddc_off_while_screens_off": sum(any(a <= t <= b for a, b in periods) for t in offs),
