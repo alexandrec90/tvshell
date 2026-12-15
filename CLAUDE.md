@@ -12,7 +12,8 @@ tile is in `tiles.RETIRED_TILES`, which `steam_shortcuts` removes.
 **The repository names no game.** The game is whatever the local `game.cfg` in the install
 directory says (process, store launcher, launch arguments, tile name, icon); without that
 file the game features are off. Keep it that way: no game, publisher or store name in
-code, tests, docs or commit messages.
+code, tests, docs or commit messages. Log lines and readings copied from this PC carry the
+game's process name: write `thegame` in its place. Nothing checks this before a merge.
 
 ## Tech Stack
 

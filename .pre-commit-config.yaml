@@ -85,8 +85,8 @@ repos:
         stages: [pre-commit]
 
   # --- this project's own -----------------------------------------------------
-  # The repository names no game (CLAUDE.md). Delivery is direct, so the PR gate finds a
-  # name only after it is on main; this stops it at the commit. The guard is stdlib only.
+  # The repository names no game (CLAUDE.md). devkit's git hook runs no pre-commit at a
+  # commit, so this reports a name in the PR gate, after the merge. Stdlib only.
   - repo: local
     hooks:
       - id: no-game-names
