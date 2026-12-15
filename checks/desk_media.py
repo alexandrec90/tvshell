@@ -6,22 +6,29 @@ which no half-hourly run can arrange, so the installed helper writes the case do
 the owner really leaves something playing: once a minute, in `desk-video.log`, from 30 s past
 the timeout on,
 
-    <time> power=1 display=on idle=700 timeout=600 app=chrome video=1 sound=0 game=0
+    <time> power=1 display=on idle=700 timeout=600 app=chrome video=1 sound=0 game=0 held=1
 
 `power` is what the desk monitors answer over DDC/CI (VCP 0xD6: 1 on, 4 standby), `display`
 whether Windows has the displays on, `video` that the picture of `app` on a desk monitor was
-moving (read off the screen, so a muted video counts), `sound` that an app there was playing
-sound. Minutes just after the desk went dark are written too, as long as the video moves.
+moving (read off the screen, so a muted video counts), `sound` that the app, its window on the
+desk, was playing sound (Windows' audio sessions, so a video whose picture hardly moves counts),
+`held` that the helper itself holds the displays on. When the desk goes dark under media a line
+is written within seconds, then one a minute for as long as the sound or the picture goes on.
 
     standby_while_desk_media = <minutes a desk monitor was dark under media, in the last 24 h
                                 and since the installed helper was built, and now>
-    idle_desk_video_minutes = <minutes a video played on a desk idle past the timeout, with
-                               nothing but a browser or a player counting as one>
+    idle_desk_video_minutes = <minutes a browser or a video player was seen or heard playing on a
+                               desk idle past the timeout>
 
-and, unbounded, how many of those minutes the installed helper itself was running, and the
-moment of the run:
+A line without `held` is an older helper's, which wrote nothing once the desk went dark under
+media it only heard: its lit minutes prove nothing, so they are no minutes of the case. Until
+2026-12-15 only a moving picture counted, and ten minutes of Chrome playing counted as none.
 
-    idle_desk_video_minutes_this_helper, desk_media_playing, desk_standby, idle_past_timeout
+Unbounded, how many of the minutes of the case the installed helper itself was running, how
+many had a moving picture, and the moment of the run:
+
+    idle_desk_video_minutes_this_helper, idle_desk_video_minutes_seen_moving,
+    desk_media_playing, desk_standby, idle_past_timeout
 
     python desk_media.py report <installed TvShell.exe> <desk-video.log>
 
@@ -43,12 +50,12 @@ READ = re.compile(r"power=(-?\d+) timeout=(\d+) idle=(\d+) media=(\S+)")
 LOOK = re.compile(r"app=(\S+) cells=(\d+) game=([01])")
 LINE = re.compile(
     r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) power=(-?\d+) display=(on|off) idle=(\d+) "
-    r"timeout=(\d+) app=(\S+) video=([01]) sound=([01]) game=([01])$"
+    r"timeout=(\d+) app=(\S+) video=([01]) sound=([01]) game=([01])(?: held=([01]))?$"
 )
 LIT = (1, -1)  # VCP 0xD6: 1 on, anything else answered is some kind of off; -1 is no answer
 GRACE = 30  # seconds past the timeout before the helper reads a still-lit desk as held on
 WINDOW = timedelta(hours=24)
-# Programs whose moving picture is a video. A game or a busy terminal moves too, and says
+# Programs whose moving picture or sound is media. A game or a busy terminal moves too, and says
 # nothing about the owner's request.
 PLAYERS = frozenset(
     "chrome msedge firefox brave opera vivaldi vlc mpv mpc-hc64 kodi wmplayer "
@@ -68,6 +75,7 @@ class Minute(NamedTuple):
     video: bool
     sound: bool
     game: bool
+    held: bool | None  # None: a helper that logged no dark minute under media it only heard
 
     @property
     def dark(self) -> bool:
@@ -75,9 +83,10 @@ class Minute(NamedTuple):
 
     @property
     def is_case(self) -> bool:
-        """A real video on a desk idle past the timeout."""
+        """Media on a desk idle past the timeout, by a helper that would have logged it dark."""
         past = self.timeout > 0 and self.idle >= self.timeout + GRACE
-        return past and self.video and not self.game and self.app.lower() in PLAYERS
+        plays = (self.video or self.sound) and not self.game and self.app.lower() in PLAYERS
+        return past and plays and self.held is not None
 
 
 def minutes(lines: Iterable[str]) -> list[Minute]:
@@ -86,7 +95,7 @@ def minutes(lines: Iterable[str]) -> list[Minute]:
     for line in lines:
         match = LINE.match(line.strip())
         if match:
-            when, power, display, idle, timeout, app, video, sound, game = match.groups()
+            when, power, display, idle, timeout, app, video, sound, game, held = match.groups()
             found.append(
                 Minute(
                     datetime.strptime(when, "%Y-%m-%d %H:%M:%S"),
@@ -98,6 +107,7 @@ def minutes(lines: Iterable[str]) -> list[Minute]:
                     video == "1",
                     sound == "1",
                     game == "1",
+                    None if held is None else held == "1",
                 )
             )
     return found
@@ -123,6 +133,7 @@ def measure(
         + sum(m.dark and not m.game for m in recorded if m.when >= since),
         "idle_desk_video_minutes": sum(m.is_case for m in recorded),
         "idle_desk_video_minutes_this_helper": sum(m.is_case for m in recorded if m.when >= built),
+        "idle_desk_video_minutes_seen_moving": sum(m.is_case and m.video for m in recorded),
         "desk_media_playing": int(playing),
         "desk_standby": int(standby),
         "idle_past_timeout": int(timeout > 0 and idle >= timeout + GRACE),

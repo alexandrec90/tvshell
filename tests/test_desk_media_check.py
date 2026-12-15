@@ -37,9 +37,11 @@ def line(ago_min: float = 5, **over) -> str:
         "video": 1,
         "sound": 1,
         "game": 0,
+        "held": 1,
     } | over
     when = NOW - timedelta(minutes=ago_min)
-    return f"{when:%Y-%m-%d %H:%M:%S} " + " ".join(f"{k}={v}" for k, v in said.items())
+    fields = (f"{k}={v}" for k, v in said.items() if v is not None)
+    return f"{when:%Y-%m-%d %H:%M:%S} " + " ".join(fields)
 
 
 def measure(*log: str, read: str = AT_DESK, look: str = NOTHING) -> dict[str, int]:
@@ -65,14 +67,25 @@ def test_the_check_waits_for_the_minutes_only_the_owner_brings_about():
     """Not having left a video playing yet is no fail of the fix; a dark minute still is."""
     check = tomllib.loads((REPO / "checks" / "desk-media.toml").read_text(encoding="utf-8"))
     assert check["case"] == "idle_desk_video_minutes"
-    assert check["measure"][check["case"]] == {"min": 3}
+    assert check["measure"][check["case"]] == {"min": 10}
     assert check["case"] in measure()
 
 
-def test_videos_left_playing_with_the_desk_lit_pass():
-    readings = measure(*(line(ago) for ago in (5, 4, 3)))
-    assert readings["idle_desk_video_minutes"] == 3
+# a moving picture with sound, a muted video, and a video whose picture hardly moves
+@pytest.mark.parametrize("media", [{}, {"sound": 0}, {"video": 0}])
+def test_media_left_playing_with_the_desk_lit_passes(media):
+    readings = measure(*(line(ago, **media) for ago in range(1, 11)))
+    assert readings["idle_desk_video_minutes"] == 10
+    assert readings["idle_desk_video_minutes_seen_moving"] == (0 if media == {"video": 0} else 10)
     assert passes(readings)
+
+
+def test_lines_of_a_helper_that_logged_no_dark_minute_under_sound_prove_nothing():
+    """The ten minutes of 2026-12-15: lit, but dark ones would have left no line."""
+    readings = measure(*(line(ago, video=0, held=None) for ago in range(1, 11)))
+    assert readings["idle_desk_video_minutes"] == 0
+    assert not passes(readings)
+    assert measure(line(video=0, held=None, power=4))["standby_while_desk_media"] == 1
 
 
 @pytest.mark.parametrize(
@@ -85,7 +98,7 @@ def test_videos_left_playing_with_the_desk_lit_pass():
     ],
 )
 def test_one_dark_minute_under_media_fails(dark):
-    readings = measure(*(line(ago) for ago in (9, 8, 7, 6)), line(5, **dark))
+    readings = measure(*(line(ago) for ago in range(6, 18)), line(5, **dark))
     assert readings["standby_while_desk_media"] == 1
     assert not passes(readings)
 
@@ -95,12 +108,13 @@ def test_one_dark_minute_under_media_fails(dark):
     [
         {"idle": 629},  # not yet past the timeout and its grace
         {"timeout": 0},  # monitors that never time out test nothing
-        {"video": 0},  # music
+        {"video": 0, "sound": 0},
+        {"video": 0, "app": "Discord"},  # a call
         {"game": 1, "app": "somegame"},
         {"app": "WindowsTerminal"},  # scrolling output is no video
     ],
 )
-def test_what_is_not_a_video_on_an_idle_desk_does_not_count_as_the_case(other):
+def test_what_is_not_media_on_an_idle_desk_does_not_count_as_the_case(other):
     assert measure(line(**other))["idle_desk_video_minutes"] == 0
 
 
