@@ -5,7 +5,8 @@
 # The fault is on the monitor's glass: Windows and the Dell itself both reported a correct
 # 1920x1200 signal while it showed half of it, so nothing on the PC can read it. This counts
 # the two things that touched the sleeping Dell that night, from the helper's log and
-# monitor-idle-off.ps1's (alexandrec90/host-scripts), since the newer of the two was
+# monitor-idle-off.ps1's (alexandrec90/host-scripts, retired that day: the helper's DeskBlank
+# took its job, and its standby lines count the same), since the newer of the two was
 # installed. Only the owner, waking the desk after the screens have been off, sees whether
 # the picture came back whole.
 
