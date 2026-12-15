@@ -1621,10 +1621,21 @@ static class DeskBlank {
         MainWindows(out desk, out windowed);
         int[] pid, ppid; long[] start;
         Chains(playing, out pid, out ppid, out start);
-        int found = MediaOnDesk(playing, desk, windowed, pid, ppid, start);
-        if (found == 0) return null;
-        try { using (var p = Process.GetProcessById(found)) return p.ProcessName; } catch (Exception) { return "pid " + found; }
+        // a game only when nothing else plays: it hid the video beside it on the other desk monitor
+        string game = null;
+        MediaGame = false;
+        foreach (int one in playing) {
+            int found = MediaOnDesk(new[] { one }, desk, windowed, pid, ppid, start);
+            if (found == 0) continue;
+            string name = "pid " + found, path = "";
+            try { using (var p = Process.GetProcessById(found)) { name = p.ProcessName; try { path = p.MainModule.FileName; } catch (Exception) { } } } catch (Exception) { }
+            if (!IsGame(path, name, Game.Process)) return name;
+            game = game ?? name;
+        }
+        MediaGame = game != null;
+        return game;
     }
+    public static bool MediaGame;   // what Media last found is a game
 
     // The processes whose main window is on the desk, and every process with a visible window. A
     // process's main window is its largest visible, unminimised one of at least 100x100: an app
@@ -1917,8 +1928,10 @@ static class DeskBlank {
 // took the desk dark under it. Near and past that timeout the desk monitors are read a few times a
 // second for two seconds: a patch of the picture that changes from nearly every frame to the next
 // is a video. A caret, a spinner or a line of terminal output changes too little or too seldom.
-// Nothing read is kept. While one plays the helper holds the displays on itself (HoldDisplays),
-// and every minute of the case goes to desk-video.log, which checks/desk_media.py reads.
+// Nothing read is kept. Neither sense is enough alone: a video whose picture hardly moves (Chrome,
+// ten minutes on 2026-12-15) is only heard. While either says media plays, the helper holds the
+// displays on itself (HoldDisplays), and every minute of the case, the desk lit or dark, goes to
+// desk-video.log, which checks/desk_media.py reads.
 static class DeskVideo {
     public const int Cols = 96, Rows = 60, Frames = 9, GapMs = 220;
     public const int Delta = 2;          // grey levels (of 255) a cell's average must move between two frames
@@ -1935,7 +1948,9 @@ static class DeskVideo {
     static DateTime looked = DateTime.MinValue, sampled = DateTime.MinValue, released = DateTime.MinValue;
     static DateTime soundAt = DateTime.MinValue;
     static string soundApp;
-    static bool holding = false;
+    static bool soundGame = false, sampledLit = true;
+    static Func<string> hear = DeskBlank.MediaNow;   // the app playing sound on the desk; the `tick` mode may name one
+    static volatile bool holding = false;
     static string dir = Cfg.Dir;         // desk-video.log's folder, and the area looked at (null: the
     static Rectangle[] area = null;      // desk monitors); the `tick` mode alone sets them
 
@@ -1953,9 +1968,23 @@ static class DeskVideo {
         return found.ToArray();
     }
 
+    // Pure: is the desk's sound read? From Ahead of the timeout while the desk is lit. Once it is
+    // dark, only sound going on from before is: that is a desk that went dark under media, which the
+    // log must show. Sound that starts on a dark desk (a notification) turned nothing off, and a
+    // desk that went dark rightly did so at least Hold after the last media.
+    public static bool Hears(double idle, double timeout, bool lit, double sinceMedia) {
+        return timeout > 0 && idle >= timeout - Ahead && (lit || sinceMedia < Hold);
+    }
+
+    // Pure: does the helper hold the displays on itself? While media plays and for Hold after, from
+    // Ahead of the timeout. Never taken on displays already off, nor under our own standby.
+    public static bool Holds(double idle, double timeout, bool displayOn, bool blanked, bool held, double sinceMedia) {
+        return timeout > 0 && idle >= timeout - Ahead && !blanked && (displayOn || held) && sinceMedia < Hold;
+    }
+
     // Pure: is it time to look at the desk's picture? From Ahead of the timeout, so a video is
-    // known before Windows or the helper acts on it. With the desk dark, only just after a video
-    // was seen: that is a desk that went dark under it, which the log must show.
+    // known before Windows or the helper acts on it. With the desk dark, only just after media
+    // was seen or heard: that is a desk that went dark under it, which the log must show.
     public static bool LookDue(double idle, double timeout, bool lit, double sinceSeen, double sinceLook) {
         if (timeout <= 0 || idle < timeout - Ahead || sinceLook < LookEvery) return false;
         return lit || sinceSeen < Hold + 2 * SampleEvery;
@@ -1968,10 +1997,13 @@ static class DeskVideo {
         return sinceMedia < Hold || sinceRelease < DeskBlank.Grace;
     }
 
-    // Pure: one line of desk-video.log. `power`: the desk monitors' VCP 0xD6 (DeskBlank.Power).
-    public static string Sample(int power, bool displayOn, double idle, double timeout, string app, bool video, bool sound, bool game) {
+    // Pure: one line of desk-video.log. `power`: the desk monitors' VCP 0xD6 (DeskBlank.Power);
+    // `held`: the helper holds the displays on. The check counts only lines that say it: helpers
+    // before it wrote nothing once the desk went dark under media they only heard.
+    public static string Sample(int power, bool displayOn, double idle, double timeout, string app, bool video, bool sound, bool game, bool held) {
         return "power=" + power + " display=" + (displayOn ? "on" : "off") + " idle=" + Math.Round(idle) + " timeout=" + Math.Round(timeout)
-            + " app=" + (app ?? "-").Replace(' ', '_') + " video=" + (video ? 1 : 0) + " sound=" + (sound ? 1 : 0) + " game=" + (game ? 1 : 0);
+            + " app=" + (app ?? "-").Replace(' ', '_') + " video=" + (video ? 1 : 0) + " sound=" + (sound ? 1 : 0) + " game=" + (game ? 1 : 0)
+            + " held=" + (held ? 1 : 0);
     }
 
     // One monitor's picture as Cols x Rows grey cells, each the average of its pixels; null when
@@ -2030,46 +2062,50 @@ static class DeskVideo {
     // Once a tick, on the helper's thread: reads the desk's sound, starts a look when one is due,
     // and returns the app whose media keeps the desk on, null for none.
     public static string Tick(double idle, double timeout, bool displayOn, bool blanked) {
-        bool near = timeout > 0 && idle >= timeout - Ahead;
-        string sound = near && displayOn ? DeskBlank.MediaNow() : null;
-        if (sound != null) { soundAt = DateTime.Now; soundApp = sound; }
+        bool near = timeout > 0 && idle >= timeout - Ahead, lit = displayOn && !blanked;
         var seen = Latest;
         // a game keeps the desk on by being focused or by its sound, as before; its picture is not media
         double sinceVideo = seen == null || seen.Game ? double.MaxValue : Since(seen.At);
-        if (LookDue(idle, timeout, displayOn && !blanked, sinceVideo, Since(looked))) {
+        string sound = Hears(idle, timeout, lit, Math.Min(sinceVideo, Since(soundAt))) ? hear() : null;
+        if (sound != null) { soundAt = DateTime.Now; soundApp = sound; soundGame = DeskBlank.MediaGame; }
+        // Chrome holds the displays on only for a video it can see; a game does so itself
+        HoldDisplays(Holds(idle, timeout, displayOn, blanked, holding, Math.Min(sinceVideo, soundGame ? double.MaxValue : Since(soundAt))));
+        if (LookDue(idle, timeout, lit, Math.Min(sinceVideo, Since(soundAt)), Since(looked))) {
             looked = DateTime.Now;
-            Begin(area ?? DeskArea.Screens().Select(s => s.Bounds).ToArray(), idle, timeout, displayOn, sound);
+            Begin(area ?? DeskArea.Screens().Select(s => s.Bounds).ToArray(), idle, timeout, displayOn, lit, sound, soundGame);
         }
-        HoldDisplays(near && !blanked && sinceVideo < Hold);
         if (!near || !KeepsOn(Math.Min(sinceVideo, Since(soundAt)), Since(released))) return null;
         return seen != null && sinceVideo <= Since(soundAt) ? seen.App : soundApp ?? "a video";
     }
 
-    // Looks on a worker, then records the sample when one is due. False while one still runs.
-    static bool Begin(Rectangle[] monitors, double idle, double timeout, bool displayOn, string sound) {
+    // Looks on a worker, then records the sample when one is due: each SampleEvery, and at once
+    // when the desk went dark or lit since the last. False while one still runs.
+    static bool Begin(Rectangle[] monitors, double idle, double timeout, bool displayOn, bool lit, string sound, bool soundIsGame) {
         if (Interlocked.CompareExchange(ref looking, 1, 0) != 0) return false;
         new Thread(() => {
             try {
                 var found = Look(monitors);
                 if (found != null) Latest = found;
-                if ((found == null && sound == null) || idle < timeout + DeskBlank.Grace || Since(sampled) < SampleEvery) return;
-                sampled = DateTime.Now;
-                Record(Sample(DeskBlank.Power(false, -1), displayOn, idle, timeout, found != null ? found.App : sound, found != null, sound != null,
-                    found != null ? found.Game : DeskBlank.IsGame("", sound, Game.Process)));
+                if ((found == null && sound == null) || idle < timeout + DeskBlank.Grace || (Since(sampled) < SampleEvery && lit == sampledLit)) return;
+                sampled = DateTime.Now; sampledLit = lit;
+                // another app's moving picture (a game, a busy terminal) never stands for the media heard beside it
+                bool picture = found != null && (sound == null || soundIsGame || found.App == sound);
+                Record(Sample(DeskBlank.Power(false, -1), displayOn, idle, timeout, picture ? found.App : sound, picture, sound != null,
+                    picture ? found.Game : soundIsGame, holding));
             } catch (Exception ex) { Cfg.Warn("looking for a video on the desk failed: " + ex.Message); }
             finally { Interlocked.Exchange(ref looking, 0); }
         }) { IsBackground = true, Name = "desk-video" }.Start();
         return true;
     }
 
-    // Keeps Windows from switching the displays off while a video plays on the desk. A call only
+    // Keeps Windows from switching the displays off while media plays on the desk. A call only
     // when it changes; always from the helper's thread, since Windows keeps the hold per thread.
     public static void HoldDisplays(bool on) {
         if (on == holding) return;
         holding = on;
         if (!on) released = DateTime.Now;
         SetThreadExecutionState(on ? 0x80000002 /*ES_CONTINUOUS | ES_DISPLAY_REQUIRED*/ : 0x80000000);
-        Cfg.Log(on ? "a video is playing on the desk -> holding the displays on" : "no video on the desk any more -> the displays may switch off");
+        Cfg.Log(on ? "media is playing on the desk -> holding the displays on" : "no media on the idle desk any more -> the displays may switch off");
     }
 
     // One line a minute, only while media plays on an idle desk: years before its size matters.
@@ -2091,10 +2127,15 @@ static class DeskVideo {
     // `TvShell.exe desk-video steady <hex frame>...`: prints `steady=<cell,...|->` (two digits a cell).
     // `TvShell.exe desk-video due <idle> <timeout> <lit> <since seen> <since look>`: exits 1 to look.
     // `TvShell.exe desk-video keeps <since media> <since release>`: exits 1 when the desk stays on.
-    // `TvShell.exe desk-video tick <folder> <x,y,w,h> <idle> <timeout> <ticks>`: Tick, once a second,
-    //     on one area as if the desk were that idle; desk-video.log goes to <folder>, never to the
-    //     real one, which is evidence. Prints `keeps=<app|-> holding=<0|1>` after the last.
-    // `TvShell.exe desk-video sample <power> <display on> <idle> <timeout> <app> <video> <sound> <game>`.
+    // `TvShell.exe desk-video hears <idle> <timeout> <lit> <since media>`: exits 1 when sound is read.
+    // `TvShell.exe desk-video holds <idle> <timeout> <display on> <blanked> <held> <since media>`:
+    //     exits 1 when the helper holds the displays on.
+    // `TvShell.exe desk-video tick <folder> <x,y,w,h> <idle> <timeout> <ticks> <sound app|-> <lit ticks>`:
+    //     Tick, once a second, on one area as if the desk were that idle, that app were playing
+    //     sound there (- for none) and Windows switched the displays off after <lit ticks>;
+    //     desk-video.log goes to <folder>, never to the real one, which is evidence. Prints
+    //     `keeps=<app|-> holding=<0|1>` after the last.
+    // `TvShell.exe desk-video sample <power> <display on> <idle> <timeout> <app> <video> <sound> <game> <held>`.
     // Exit 0 otherwise; 254 on bad arguments.
     public static int Cli(string[] args) {
         var what = args.Length > 1 ? args[1] : "";
@@ -2120,19 +2161,23 @@ static class DeskVideo {
             }
             if (what == "due" && args.Length == 7) return LookDue(Num(args[2]), Num(args[3]), args[4] == "1", Num(args[5]), Num(args[6])) ? 1 : 0;
             if (what == "keeps" && args.Length == 4) return KeepsOn(Num(args[2]), Num(args[3])) ? 1 : 0;
-            if (what == "tick" && args.Length == 7) {
+            if (what == "hears" && args.Length == 6) return Hears(Num(args[2]), Num(args[3]), args[4] == "1", Num(args[5])) ? 1 : 0;
+            if (what == "holds" && args.Length == 8) return Holds(Num(args[2]), Num(args[3]), args[4] == "1", args[5] == "1", args[6] == "1", Num(args[7])) ? 1 : 0;
+            if (what == "tick" && args.Length == 9) {
                 var r = args[3].Split(',').Select(int.Parse).ToArray();
                 if (r.Length != 4) return 254;
                 dir = args[2]; area = new[] { new Rectangle(r[0], r[1], r[2], r[3]) };
                 TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
                 double idle = Num(args[4]), timeout = Num(args[5]);
-                string keeps = null;
-                for (int i = int.Parse(args[6]); i > 0; i--) { keeps = Tick(idle, timeout, true, false); Thread.Sleep(1000); }
+                string keeps = null, heard = args[7] == "-" ? null : args[7];
+                hear = () => heard;
+                int ticks = int.Parse(args[6]), litTicks = int.Parse(args[8]);
+                for (int i = 0; i < ticks; i++) { keeps = Tick(idle, timeout, i < litTicks, false); Thread.Sleep(1000); }
                 Console.WriteLine("keeps=" + (keeps ?? "-").Replace(' ', '_') + " holding=" + (holding ? 1 : 0));
                 return 0;
             }
-            if (what == "sample" && args.Length == 10) {
-                Console.WriteLine(Sample(int.Parse(args[2]), args[3] == "1", Num(args[4]), Num(args[5]), args[6], args[7] == "1", args[8] == "1", args[9] == "1"));
+            if (what == "sample" && args.Length == 11) {
+                Console.WriteLine(Sample(int.Parse(args[2]), args[3] == "1", Num(args[4]), Num(args[5]), args[6], args[7] == "1", args[8] == "1", args[9] == "1", args[10] == "1"));
                 return 0;
             }
         } catch (FormatException) { } catch (OverflowException) { }

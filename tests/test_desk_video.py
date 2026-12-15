@@ -20,6 +20,8 @@ pytestmark = pytest.mark.ci_e2e
 
 COVERS = (
     "DeskVideo.Steady",
+    "DeskVideo.Hears",
+    "DeskVideo.Holds",
     "DeskVideo.LookDue",
     "DeskVideo.KeepsOn",
     "DeskVideo.Sample",
@@ -94,6 +96,49 @@ def test_keeps_on(exe, since_media, since_release, keeps):
     assert run(exe, "keeps", str(since_media), str(since_release)).returncode == keeps
 
 
+@pytest.mark.parametrize(
+    ("idle", "timeout", "lit", "since_media", "hears"),
+    [
+        (TIMEOUT - 120, TIMEOUT, 1, LONG_AGO, 1),
+        (TIMEOUT - 121, TIMEOUT, 1, LONG_AGO, 0),  # someone may be at the desk
+        (5000, 0, 1, 0, 0),  # the monitors never time out
+        (5000, TIMEOUT, 0, 5, 1),  # went dark under media that plays on
+        (5000, TIMEOUT, 0, 180, 0),  # dark with nothing playing: a ping is not media gone dark
+    ],
+)
+def test_hears(exe, idle, timeout, lit, since_media, hears):
+    args = (str(v) for v in (idle, timeout, lit, since_media))
+    assert run(exe, "hears", *args).returncode == hears
+
+
+@pytest.mark.parametrize(
+    ("idle", "display_on", "blanked", "held", "since_media", "holds"),
+    [
+        (TIMEOUT - 120, 1, 0, 0, 0, 1),  # before Windows' timeout
+        (TIMEOUT - 121, 1, 0, 1, 0, 0),  # someone may be at the desk
+        (5000, 1, 0, 1, 179, 1),  # the gap between two videos
+        (5000, 1, 0, 1, 180, 0),
+        (5000, 0, 0, 0, 0, 0),  # already off: never taken then
+        (5000, 0, 0, 1, 0, 1),
+        (5000, 1, 1, 1, 0, 0),  # under the helper's own standby
+    ],
+)
+def test_holds(exe, idle, display_on, blanked, held, since_media, holds):
+    args = (str(v) for v in (idle, TIMEOUT, display_on, blanked, held, since_media))
+    assert run(exe, "holds", *args).returncode == holds
+
+
+def test_media_only_heard_holds_the_desk_and_its_dark_minutes_are_logged(exe, tmp_path):
+    """Regression (2026-12-15): Chrome played ten minutes on an idle desk with a picture that
+    hardly moved. The helper held nothing, and had the desk gone dark it would have logged
+    nothing. The display goes "off" after 4 s here; the next look, 10 s on, must record it."""
+    ticked = run(exe, "tick", str(tmp_path), "1,1,1,1", "700", "600", "16", "chrome", "4")
+    assert ticked.stdout.strip() == "keeps=chrome holding=1", ticked.stdout + ticked.stderr
+    recorded = (tmp_path / "desk-video.log").read_text(encoding="utf-8").splitlines()
+    said = [re.search(r"display=(\w+) .* app=(\S+) .*sound=1 game=0 held=1$", r) for r in recorded]
+    assert [m and m.groups() for m in said] == [("on", "chrome"), ("off", "chrome")], recorded
+
+
 def test_the_acceptance_check_reads_the_line_the_helper_writes(exe):
     script = Path(__file__).resolve().parent.parent / "checks" / "desk_media.py"
     spec = importlib.util.spec_from_file_location("desk_media_line", script)
@@ -101,7 +146,7 @@ def test_the_acceptance_check_reads_the_line_the_helper_writes(exe):
     check = importlib.util.module_from_spec(spec)
     sys.modules["desk_media_line"] = check
     spec.loader.exec_module(check)
-    done = run(exe, "sample", "4", "1", "700.4", "600", "some player", "1", "0", "0")
+    done = run(exe, "sample", "4", "1", "700.4", "600", "some player", "1", "0", "0", "1")
     assert done.returncode == 0
     (minute,) = check.minutes([f"2026-12-14 23:00:00 {done.stdout}"])
     assert (minute.power, minute.lit, minute.idle, minute.timeout) == (4, True, 700, 600)
@@ -112,6 +157,7 @@ def test_the_acceptance_check_reads_the_line_the_helper_writes(exe):
         False,
     )
     assert minute.dark
+    assert minute.held is True
 
 
 # A window that repaints every 50 ms, or never: a muted video, and a still page. A near-black
@@ -147,7 +193,8 @@ def test_a_silent_moving_picture_is_a_video_and_a_still_one_is_not(exe, picture,
             time.sleep(0.5)
             done = run(exe, "area", "1,1,4,3")
             # the helper's own tick, as if the desk had been idle past the timeout
-            ticked = run(exe, "tick", str(tmp_path), "1,1,4,3", "700", "600", "8")
+            # and nothing on this PC were playing sound
+            ticked = run(exe, "tick", str(tmp_path), "1,1,4,3", "700", "600", "8", "-", "8")
         finally:
             shown.kill()
     moving = picture == "moving"
@@ -157,7 +204,6 @@ def test_a_silent_moving_picture_is_a_video_and_a_still_one_is_not(exe, picture,
     assert (found.group(1) != "-") == moving, done.stdout
     said = re.fullmatch(r"keeps=(\S+) holding=([01])", ticked.stdout.strip())
     assert said, ticked.stdout + ticked.stderr
-    # What else plays on this PC may keep the desk on by its sound; only a picture holds Windows.
     assert said.group(2) == str(int(moving))
     log = tmp_path / "desk-video.log"
     recorded = log.read_text(encoding="utf-8") if log.exists() else ""
@@ -176,6 +222,9 @@ def test_a_silent_moving_picture_is_a_video_and_a_still_one_is_not(exe, picture,
         ("area", "x"),
         ("due", "1"),
         ("keeps", "x", "1"),
+        ("hears", "1"),
+        ("holds", "1"),
+        ("tick", "x", "1,1,1,1", "700", "600", "1"),
         ("steady", "zz"),
     ],
 )

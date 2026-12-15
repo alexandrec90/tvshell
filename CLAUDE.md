@@ -230,8 +230,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   2026-12-14): a desk video holds the displays exactly as Kodi does, so an active Windows audio
   session whose app has its main window on the desk stops the standby (`MediaOnDesk`; Chrome
   plays from a windowless child, so such a process stands for its parent). A muted
-  video is seen by its picture (`DeskVideo`), and the helper then holds the displays on itself.
-  Media counts for 3 minutes after it was last seen. Each such minute goes to `desk-video.log`,
+  video is seen by its picture (`DeskVideo`); one whose picture hardly moves is only heard. For
+  either the helper holds the displays on itself, and media counts for 3 minutes after it was last
+  seen or heard. Each such minute, lit or dark, goes to `desk-video.log`,
   the evidence of the `desk-media` check: never write to it by hand. Otherwise every desk monitor goes to DDC/CI standby and
   wakes at the next input; the display layout is never touched. Ahead of that, 30 s before
   the timeout (`Lead`), the desk monitors but the primary go to standby alone (stage `Early`):

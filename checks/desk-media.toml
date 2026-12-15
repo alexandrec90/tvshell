@@ -5,15 +5,20 @@
 # It counts real minutes, not the moment it runs: whenever something plays on a desk monitor
 # with nobody at the desk for longer than the power plan's monitor timeout, the helper writes
 # one line a minute to desk-video.log, with what the monitors themselves answer over DDC/CI
-# (VCP 0xD6), whether Windows has the displays on, and which app's picture is moving on the
-# desk. The picture is read off the screen, so a muted video counts as one.
+# (VCP 0xD6), whether Windows has the displays on, and which app plays there. Two independent
+# senses say that one does: its picture moves (read off the screen, so a muted video counts) or
+# it plays sound (Windows' audio sessions, so a video with a nearly still picture counts). Either
+# is media, and the desk going dark under either is written within seconds.
 #
 # The first version sampled the moment it ran and passed with the owner at the desk, 16 s
-# idle, in a game: nothing was tested. So a pass now needs minutes of the case itself, and
-# they are the owner's own videos. `idle_desk_video_minutes` too low means nobody has left a
-# video playing on the desk since this log began, not that the monitors went off. To make the
-# case: leave a YouTube video playing on a desk monitor (muted or not), touch nothing for the
-# monitor timeout plus five minutes, and measure again.
+# idle, in a game: nothing was tested. So a pass needs minutes of the case itself, and they are
+# the owner's own media. The second counted only moving pictures: on 2026-12-15 Chrome played for
+# ten minutes past the timeout with a picture that hardly moved, the count stayed 0, and had the
+# monitors gone dark then nothing would have been written. Those ten lines still count as none:
+# they come from that helper. `idle_desk_video_minutes` too low means nobody has left media
+# playing on the desk since the helper that writes both was installed, not that the monitors went
+# off. To make the case: leave a YouTube video playing on a desk monitor (muted or not), touch
+# nothing for the monitor timeout plus twelve minutes, and measure again.
 
 request = "I don't want monitors to turn off when there's any media playing on them, like a youtube video."
 symptom = "The desk monitors went to standby while a video was playing on them, with nobody touching the keyboard or mouse."
@@ -33,9 +38,10 @@ run = [
 [measure.standby_while_desk_media]
 max = 0
 
-# And something was tested: a browser or a video player showing a moving picture on a desk
-# idle past the timeout, for at least three minutes. Counted over the whole log, so a deploy
-# does not turn a passed check red until the owner next leaves a video playing; the minutes
-# under the installed helper are printed beside it.
+# And something was tested: a browser or a video player playing on a desk idle past the timeout,
+# for at least ten minutes (three until 2026-12-15, when only moving pictures counted). Counted
+# over the whole log, so a deploy does not turn a passed check red until the owner next leaves a
+# video playing; the minutes under the installed helper, and those with a moving picture, are
+# printed beside it.
 [measure.idle_desk_video_minutes]
-min = 3
+min = 10
