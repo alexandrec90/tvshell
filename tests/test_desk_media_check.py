@@ -56,7 +56,7 @@ def passes(readings: dict[str, int]) -> bool:
 
 
 def test_the_sample_that_passed_with_nothing_to_test_no_longer_does():
-    readings = measure(read="power=1 timeout=600 idle=16 media=D2R")
+    readings = measure(read="power=1 timeout=600 idle=16 media=thegame")
     assert readings["standby_while_desk_media"] == 0
     assert not passes(readings)
 

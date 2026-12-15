@@ -72,10 +72,10 @@ def test_guard_skips_binary_files(tmp_path):
 
 
 def main(argv: list[str]) -> int:
-    """The commit hook: report each named file that names a game, exit 1 if any does.
+    """The pre-commit hook: report each named file that names a game, exit 1 if any does.
 
-    Delivery is direct (merge first, gate after), so the gate alone finds a name only
-    once it is on main; the hook stops it at the commit. Stdlib only, like any hook.
+    devkit's git hook stopped running pre-commit at a commit (2026-11-26), so this runs in
+    the PR gate, after a direct merge, and for whoever runs it by hand. Stdlib only.
     """
     bad = 0
     for name in argv:
