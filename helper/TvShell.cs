@@ -1400,6 +1400,108 @@ static class PadFocus {
     }
 }
 
+// Which processes are playing sound now: Windows' audio sessions (WASAPI) on every active output,
+// those in the active state (a stream running). No admin rights needed. Each interface below is
+// declared only as far into its vtable as the methods called; a skipped slot keeps its place.
+static class Audio {
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {
+        [PreserveSig] int EnumAudioEndpoints(int dataFlow, uint stateMask, out IMMDeviceCollection devices);
+    }
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceCollection {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int Item(uint index, out IMMDevice device);
+    }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {
+        [PreserveSig] int Activate(ref Guid iid, uint clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2 {
+        [PreserveSig] int GetAudioSessionControl(IntPtr sessionGuid, uint flags, out IntPtr control);   // IAudioSessionManager
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr sessionGuid, uint flags, out IntPtr volume);      // IAudioSessionManager
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator sessions);
+    }
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, out IAudioSessionControl2 session);
+    }
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2 {
+        [PreserveSig] int GetState(out int state);   // IAudioSessionControl from here...
+        [PreserveSig] int GetDisplayName(out IntPtr name);
+        [PreserveSig] int SetDisplayName(IntPtr name, IntPtr context);
+        [PreserveSig] int GetIconPath(out IntPtr path);
+        [PreserveSig] int SetIconPath(IntPtr path, IntPtr context);
+        [PreserveSig] int GetGroupingParam(out Guid group);
+        [PreserveSig] int SetGroupingParam(IntPtr group, IntPtr context);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr client);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr client);   // ...to here
+        [PreserveSig] int GetSessionIdentifier(out IntPtr id);
+        [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
+        [PreserveSig] int GetProcessId(out uint pid);
+    }
+
+    const int Render = 0;                 // EDataFlow eRender
+    const uint ActiveDevices = 1;         // DEVICE_STATE_ACTIVE
+    const int SessionActive = 1;          // AudioSessionStateActive
+    const uint AllContexts = 0x17;        // CLSCTX_ALL
+
+    // The processes with an active audio session on any output, distinct; may include 0, the
+    // system sounds session. Throws when Windows' audio service cannot be reached.
+    public static int[] PlayingPids() {
+        var found = new HashSet<int>();
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        IMMDeviceCollection devices = null;
+        try {
+            Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(Render, ActiveDevices, out devices));
+            uint count; Marshal.ThrowExceptionForHR(devices.GetCount(out count));
+            for (uint d = 0; d < count; d++) {
+                IMMDevice device = null; object manager = null; IAudioSessionEnumerator sessions = null;
+                try {
+                    if (devices.Item(d, out device) != 0) continue;
+                    var iid = typeof(IAudioSessionManager2).GUID;
+                    if (device.Activate(ref iid, AllContexts, IntPtr.Zero, out manager) != 0) continue;
+                    if (((IAudioSessionManager2)manager).GetSessionEnumerator(out sessions) != 0) continue;
+                    int n; if (sessions.GetCount(out n) != 0) continue;
+                    for (int s = 0; s < n; s++) {
+                        IAudioSessionControl2 session = null;
+                        try {
+                            int state; uint pid;
+                            if (sessions.GetSession(s, out session) != 0) continue;
+                            if (session.GetState(out state) != 0 || state != SessionActive) continue;
+                            if (session.GetProcessId(out pid) < 0) continue;   // S_FALSE for a multi-process session: pid still set
+                            found.Add((int)pid);
+                        } finally { Release(session); }
+                    }
+                } finally { Release(sessions); Release(manager); Release(device); }
+            }
+        } finally { Release(devices); Release(enumerator); }
+        return found.ToArray();
+    }
+
+    static void Release(object o) { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); }
+
+    // `TvShell.exe audio playing`: prints each process with an active audio session as
+    // `<pid> <name>`, one a line, and exits 0; 1 when the audio service cannot be reached,
+    // 254 on bad arguments. Read-only.
+    public static int Cli(string[] args) {
+        if (args.Length != 2 || args[1] != "playing") return 254;
+        int[] pids;
+        try { pids = PlayingPids(); }
+        catch (Exception ex) { Console.WriteLine("error " + ex.Message); return 1; }
+        foreach (var pid in pids.OrderBy(p => p)) {
+            string name;
+            try { using (var p = Process.GetProcessById(pid)) name = p.ProcessName; } catch (Exception) { name = pid == 0 ? "(system sounds)" : "?"; }
+            Console.WriteLine(pid + " " + name);
+        }
+        return 0;
+    }
+}
+
 // The desk display goes to standby when nobody is at the desk, even while the TV plays. Windows'
 // own monitor timeout never fires then: Kodi, YouTube or a game holds "display required", which
 // keeps every display lit. Who holds it cannot be read without admin rights (CallNtPowerInformation's
@@ -1428,10 +1530,14 @@ static class DeskBlank {
     // Pure. `idle`: seconds since the last keyboard, mouse or controller input; `timeout`: the power
     // plan's monitor timeout in seconds (0 = never); `blanked`: the desk is in our DDC standby;
     // `displayOn`: Windows reports the displays on; `gameOnDesk`: a game is the focused window on
-    // the desk. Off only when Windows should have turned the displays off by now and has not.
-    public static Act Plan(double idle, double timeout, bool blanked, bool displayOn, bool gameOnDesk) {
+    // the desk; `mediaOnDesk`: an app with a window on the desk is playing sound (MediaOnDesk).
+    // Off only when Windows should have turned the displays off by now and has not.
+    // The owner (2026-12-14): never off while media plays on them, a YouTube video say. A video
+    // on the desk holds "display required" just as Kodi on the TV does, so the inferred hold alone
+    // blanked the desk under it.
+    public static Act Plan(double idle, double timeout, bool blanked, bool displayOn, bool gameOnDesk, bool mediaOnDesk) {
         if (blanked) return idle < timeout || timeout <= 0 ? Act.On : Act.Leave;   // someone is back (or the setting changed)
-        if (timeout <= 0 || !displayOn || gameOnDesk) return Act.Leave;
+        if (timeout <= 0 || !displayOn || gameOnDesk || mediaOnDesk) return Act.Leave;
         return idle >= timeout + Grace ? Act.Off : Act.Leave;
     }
 
@@ -1440,6 +1546,127 @@ static class DeskBlank {
     public static bool IsGame(string path, string name, string configured) {
         if (configured.Length > 0 && string.Equals(name ?? "", configured, StringComparison.OrdinalIgnoreCase)) return true;
         return (path ?? "").IndexOf(@"\steamapps\common\", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    // Pure: the process on the desk that is playing sound, 0 for none. `playing`: the processes of
+    // Windows' active audio sessions (0 is the system sounds session); `deskOwners`: processes
+    // whose main window (MainWindows) is on the desk; `windowOwners`: processes with any visible
+    // window, anywhere; pid/ppid/start: the process table. A browser plays from a process with no
+    // window (Chrome's audio service, a Firefox content process), so a playing process without a
+    // window of its own stands for its parent, up to MediaDepth levels, each parent started no
+    // later than its child (Windows reuses a dead parent's id). The walk stops at the first process
+    // with a window: Kodi on the TV is Kodi's, never that of the launcher or Steam above it.
+    public const int MediaDepth = 2;
+    public static int MediaOnDesk(int[] playing, int[] deskOwners, int[] windowOwners, int[] pid, int[] ppid, long[] start) {
+        var desk = new HashSet<int>(deskOwners);
+        var windowed = new HashSet<int>(windowOwners);
+        var at = new Dictionary<int, int>();
+        for (int i = 0; i < pid.Length; i++) at[pid[i]] = i;
+        foreach (int p in playing) {
+            if (p == 0) continue;
+            int cur = p;
+            for (int depth = 0; ; depth++) {
+                if (desk.Contains(cur)) return cur;
+                if (windowed.Contains(cur) || depth == MediaDepth) break;
+                int i, j;
+                if (!at.TryGetValue(cur, out i)) break;
+                int up = ppid[i];
+                if (up == 0 || up == cur || !at.TryGetValue(up, out j) || start[j] > start[i]) break;
+                cur = up;
+            }
+        }
+        return 0;
+    }
+
+    // Which app on the desk is playing sound (MediaOnDesk): its process name, null for none. Read
+    // at most every MediaEvery seconds: it lists every window and audio session.
+    public const double MediaEvery = 5;
+    static DateTime mediaRead = DateTime.MinValue;
+    static string mediaName;
+    static bool audioWarned = false;
+    public static string MediaNow() {
+        if ((DateTime.Now - mediaRead).TotalSeconds < MediaEvery) return mediaName;
+        mediaRead = DateTime.Now;
+        mediaName = Media();
+        return mediaName;
+    }
+
+    public static string Media() {
+        int[] playing;
+        try { playing = Audio.PlayingPids(); }
+        catch (Exception ex) {
+            if (!audioWarned) { audioWarned = true; Cfg.Warn("cannot read the audio sessions, so media on the desk will not keep it on: " + ex.Message); }
+            return null;
+        }
+        if (playing.All(p => p == 0)) return null;
+        int[] desk, windowed;
+        MainWindows(out desk, out windowed);
+        int[] pid, ppid; long[] start;
+        Chains(playing, out pid, out ppid, out start);
+        int found = MediaOnDesk(playing, desk, windowed, pid, ppid, start);
+        if (found == 0) return null;
+        try { using (var p = Process.GetProcessById(found)) return p.ProcessName; } catch (Exception) { return "pid " + found; }
+    }
+
+    // The processes whose main window is on the desk, and every process with a visible window. A
+    // process's main window is its largest visible, unminimised one of at least 100x100: an app
+    // on the TV may also own a small window somewhere else (at 0,0, on the desk).
+    static void MainWindows(out int[] desk, out int[] windowed) {
+        uint me = (uint)Process.GetCurrentProcess().Id;
+        var any = new HashSet<int>();
+        var largest = new Dictionary<int, Rectangle>();
+        N.EnumWindows((h, l) => {
+            if (!N.IsWindowVisible(h) || N.IsCloaked(h)) return true;
+            var cls = N.ClassOf(h);
+            if (cls == "Shell_SecondaryTrayWnd" || cls == "Shell_TrayWnd" || cls == "Progman" || cls == "WorkerW") return true;
+            uint pid; N.GetWindowThreadProcessId(h, out pid);
+            if (pid == me) return true;
+            any.Add((int)pid);
+            if (N.IsIconic(h)) return true;
+            var r = N.Rect(h);
+            if (r.Width < 100 || r.Height < 100) return true;
+            Rectangle had;
+            if (!largest.TryGetValue((int)pid, out had) || (long)r.Width * r.Height > (long)had.Width * had.Height) largest[(int)pid] = r;
+            return true;
+        }, IntPtr.Zero);
+        desk = largest.Where(kv => DeskArea.Holds(new Point(kv.Value.X + kv.Value.Width / 2, kv.Value.Y + kv.Value.Height / 2))).Select(kv => kv.Key).ToArray();
+        windowed = any.ToArray();
+    }
+
+    // The process table MediaOnDesk walks: every process with its parent (a Toolhelp snapshot,
+    // milliseconds, where WMI takes seconds), with start times read only for the playing
+    // processes and their parents up to MediaDepth; 0 where Windows will not say.
+    static void Chains(int[] playing, out int[] pid, out int[] ppid, out long[] start) {
+        var ids = new List<int>(); var parents = new List<int>();
+        IntPtr snap = CreateToolhelp32Snapshot(2 /*TH32CS_SNAPPROCESS*/, 0);
+        if (snap != new IntPtr(-1)) {
+            try {
+                var e = new PROCESSENTRY32 { Size = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32)) };
+                for (bool more = Process32First(snap, ref e); more; more = Process32Next(snap, ref e)) {
+                    ids.Add((int)e.ProcessId); parents.Add((int)e.ParentProcessId);
+                }
+            } finally { CloseHandle(snap); }
+        }
+        pid = ids.ToArray(); ppid = parents.ToArray(); start = new long[pid.Length];
+        var at = new Dictionary<int, int>();
+        for (int i = 0; i < pid.Length; i++) at[pid[i]] = i;
+        foreach (int p in playing) {
+            int cur = p, i;
+            for (int depth = 0; depth <= MediaDepth && cur != 0 && at.TryGetValue(cur, out i); depth++) {
+                try { using (var proc = Process.GetProcessById(cur)) start[i] = proc.StartTime.Ticks; } catch (Exception) { }
+                cur = ppid[i];
+            }
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")] static extern bool Process32First(IntPtr snap, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")] static extern bool Process32Next(IntPtr snap, ref PROCESSENTRY32 e);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct PROCESSENTRY32 {
+        public uint Size, Usage, ProcessId; public IntPtr DefaultHeapId; public uint ModuleId, Threads, ParentProcessId;
+        public int PriorityBase; public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string ExeFile;
     }
 
     // Carries out an Act through `power` (-1 reads VCP 0xD6, any other value sets it: 1 for done,
@@ -1479,7 +1706,9 @@ static class DeskBlank {
         return true;
     }
 
-    // `TvShell.exe desk-blank plan <idle s> <timeout s> <blanked> <display on> <game on desk>` (0/1): exits with the Act.
+    // `TvShell.exe desk-blank plan <idle s> <timeout s> <blanked> <display on> <game on desk> <media on desk>` (0/1): exits with the Act.
+    // `TvShell.exe desk-blank media <playing> <desk owners> <window owners> <pid>:<parent>:<start>...`
+    //     (each list comma-separated, - for none): prints `found=<pid>` (MediaOnDesk) and exits 0.
     // `TvShell.exe desk-blank game <path|-> <name> <configured game|->`: exits 1 for a game, 0 not.
     // `TvShell.exe desk-blank display-state <n>`: exits 1 when Windows' display state n means on.
     // `TvShell.exe desk-blank step <act> <blanked> <reply>...`: Step against scripted DDC replies,
@@ -1488,17 +1717,33 @@ static class DeskBlank {
     //     reply taking <delay ms>; prints `started= returned_ms= second=` (a second Begin at once),
     //     then `third=` (one after the first is done); exits as step does, 253 if it never finished.
     // `TvShell.exe desk-blank combine <set|read> <reply>...`: exits with Combine's answer, 255 for -1.
-    // `TvShell.exe desk-blank read`: the live inputs, read-only; prints them, exits 0 when the desk
-    //     monitor answered DDC/CI, 255 when it did not.
+    // `TvShell.exe desk-blank read`: the live inputs, read-only; prints
+    //     `power=<n> timeout=<s> idle=<s> media=<process playing on the desk|->`, exits 0 when the
+    //     desk monitor answered DDC/CI, 255 when it did not (checks/desk_media.py reads it).
     // All exit 254 on bad arguments.
     public static int Cli(string[] args) {
-        if (args.Length == 7 && args[1] == "plan") {
+        if (args.Length == 8 && args[1] == "plan") {
             double idle, timeout;
             if (!double.TryParse(args[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out idle)
                 || !double.TryParse(args[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out timeout)) return 254;
-            var b = new bool[3];
-            for (int i = 0; i < 3; i++) { if (args[i + 4] == "1") b[i] = true; else if (args[i + 4] != "0") return 254; }
-            return (int)Plan(idle, timeout, b[0], b[1], b[2]);
+            var b = new bool[4];
+            for (int i = 0; i < 4; i++) { if (args[i + 4] == "1") b[i] = true; else if (args[i + 4] != "0") return 254; }
+            return (int)Plan(idle, timeout, b[0], b[1], b[2], b[3]);
+        }
+        if (args.Length >= 5 && args[1] == "media") {
+            Func<string, int[]> list = s => s == "-" ? new int[0] : s.Split(',').Select(int.Parse).ToArray();
+            int[] playing, desk, windowed;
+            var pid = new List<int>(); var ppid = new List<int>(); var start = new List<long>();
+            try {
+                playing = list(args[2]); desk = list(args[3]); windowed = list(args[4]);
+                foreach (var a in args.Skip(5)) {
+                    var f = a.Split(':');
+                    if (f.Length != 3) return 254;
+                    pid.Add(int.Parse(f[0])); ppid.Add(int.Parse(f[1])); start.Add(long.Parse(f[2]));
+                }
+            } catch (FormatException) { return 254; } catch (OverflowException) { return 254; }
+            Console.WriteLine("found=" + MediaOnDesk(playing, desk, windowed, pid.ToArray(), ppid.ToArray(), start.ToArray()));
+            return 0;
         }
         if (args.Length == 5 && args[1] == "game")
             return IsGame(args[2] == "-" ? "" : args[2], args[3], args[4] == "-" ? "" : args[4]) ? 1 : 0;
@@ -1540,7 +1785,9 @@ static class DeskBlank {
         if (args.Length == 2 && args[1] == "read") {
             TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));   // which displays are the desk
             int state = Power(-1);
-            Console.WriteLine("power=" + state + " timeout=" + TimeoutSeconds() + " idle=" + Math.Round(IdleSeconds()));
+            var media = MediaNow();
+            Console.WriteLine("power=" + state + " timeout=" + TimeoutSeconds() + " idle=" + Math.Round(IdleSeconds())
+                + " media=" + (media == null ? "-" : media.Replace(' ', '_')));
             return state < 0 ? 255 : 0;
         }
         return 254;
@@ -3099,6 +3346,7 @@ static class Program {
         if (mode == "pad-used-last") return PadFocus.UsedLastCli(args);
         if (mode == "tv-seat") return TvSeat.Cli(args);
         if (mode == "desk-blank") return DeskBlank.Cli(args);
+        if (mode == "audio") return Audio.Cli(args);
         if (mode == "trace") return Trace.Cli(args);
         if (mode == "pad-names") return PadNames.Cli(args);
         if (mode == "tv-view") return TvView.Cli(args);
@@ -4118,6 +4366,7 @@ class Helper : Form {
     DateTime lastPressShot = DateTime.MinValue, lastTvShot = DateTime.MinValue;
     DateTime markHeldSince = DateTime.MinValue; bool markTaken = false; string markWanted = null;
     DateTime lastUdpCount = DateTime.MinValue; int udpTraced = 0; bool udpWarned = false;
+    string deskMediaLogged;   // what was last logged as playing on the desk, keeping it on (DeskBlank.MediaOnDesk)
     DateTime lateLogged = DateTime.MinValue;
     bool homeHeld = false;   // Home down in the last report: its press is the edge (SteamMenu)
 
@@ -4929,11 +5178,19 @@ class Helper : Form {
             if (DeskBlank.Enabled || DeskBlank.Blanked) {
                 double idle = DeskBlank.IdleSeconds(), timeout = DeskBlank.Enabled ? DeskBlank.TimeoutSeconds() : 0;
                 bool on = DeskBlank.DisplayOn, gameOnDesk = false;
-                if (!DeskBlank.Blanked && on && timeout > 0 && idle >= timeout + DeskBlank.Grace && FocusIsOnDesk()) {
+                string media = null;
+                bool due = !DeskBlank.Blanked && on && timeout > 0 && idle >= timeout + DeskBlank.Grace;
+                if (due && FocusIsOnDesk()) {
                     uint pid; N.GetWindowThreadProcessId(N.GetForegroundWindow(), out pid);
                     try { using (var p = Process.GetProcessById((int)pid)) { string path = ""; try { path = p.MainModule.FileName; } catch { } gameOnDesk = DeskBlank.IsGame(path, p.ProcessName, Game.Process); } } catch { }
                 }
-                var act = DeskBlank.Plan(idle, timeout, DeskBlank.Blanked, on, gameOnDesk);
+                if (due && !gameOnDesk) media = DeskBlank.MediaNow();
+                if (media != deskMediaLogged) {
+                    if (media != null) Cfg.Log("desk idle, but " + media + " is playing on the desk -> desk monitors left on");
+                    else if (due) Cfg.Log("nothing playing on the desk any more (" + deskMediaLogged + " was)");
+                    deskMediaLogged = media;
+                }
+                var act = DeskBlank.Plan(idle, timeout, DeskBlank.Blanked, on, gameOnDesk, media != null);
                 // on a worker: a monitor waking from standby holds DDC/CI for seconds (DeskBlank.Begin)
                 DeskBlank.Begin(act, DeskBlank.Blanked, DeskBlank.Power, b => DeskBlank.Blanked = b);
             }
