@@ -20,6 +20,9 @@ symptom = "The desk monitors went to standby while a video was playing on them, 
 asked = "2026-12-14"
 # The PC with the desk monitors and the helper.
 on = "DESKTOP-ML5F3PJ"
+# Only the owner brings this about, by leaving a video playing and the PC alone. While these
+# minutes are all that is short, the check waits for them rather than failing the fix.
+case = "idle_desk_video_minutes"
 
 run = [
   '"{python}" "{checkout}\checks\desk_media.py" report "{home}\TvShell\TvShell.exe" "{home}\AppData\Local\TvShell\desk-video.log"',
