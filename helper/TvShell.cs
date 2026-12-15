@@ -1871,6 +1871,234 @@ static class DeskBlank {
     }
 }
 
+// A video on a desk monitor, seen by its picture. Sound alone (DeskBlank.MediaOnDesk) misses a
+// muted video, and a browser does not hold the displays on for one either, so Windows' own timeout
+// took the desk dark under it. Near and past that timeout the desk monitors are read a few times a
+// second for two seconds: a patch of the picture that changes from nearly every frame to the next
+// is a video. A caret, a spinner or a line of terminal output changes too little or too seldom.
+// Nothing read is kept. While one plays the helper holds the displays on itself (HoldDisplays),
+// and every minute of the case goes to desk-video.log, which checks/desk_media.py reads.
+static class DeskVideo {
+    public const int Cols = 96, Rows = 60, Frames = 9, GapMs = 220;
+    public const int Delta = 2;          // grey levels (of 255) a cell's average must move between two frames
+    public const int MinCells = 40;      // 0.7 % of one monitor's grid
+    // Seconds media still counts after it was last seen, and how long before the timeout looking
+    // starts. A look at a still scene sees nothing: on a live stream 5 looks of 20 did (2026-12-14),
+    // and between two videos there is no sound either.
+    public const double Hold = 180, Ahead = 120;
+    public const double LookEvery = 10, SampleEvery = 60;
+
+    public sealed class Seen { public DateTime At; public string App; public int Cells; public bool Game; }
+    public static volatile Seen Latest;  // the last video seen; written by Begin's worker
+    static int looking = 0;              // 1 while a look runs on its worker
+    static DateTime looked = DateTime.MinValue, sampled = DateTime.MinValue, released = DateTime.MinValue;
+    static DateTime soundAt = DateTime.MinValue;
+    static string soundApp;
+    static bool holding = false;
+    static string dir = Cfg.Dir;         // desk-video.log's folder, and the area looked at (null: the
+    static Rectangle[] area = null;      // desk monitors); the `tick` mode alone sets them
+
+    // Pure: the cells that changed by Delta or more in at least three quarters of the steps from
+    // one frame to the next. Fewer than three frames, or frames of unequal size, show nothing.
+    public static int[] Steady(byte[][] frames) {
+        if (frames.Length < 3 || frames.Any(f => f == null || f.Length != frames[0].Length)) return new int[0];
+        int steps = frames.Length - 1;
+        var found = new List<int>();
+        for (int c = 0; c < frames[0].Length; c++) {
+            int changed = 0;
+            for (int s = 0; s < steps; s++) if (Math.Abs(frames[s + 1][c] - frames[s][c]) >= Delta) changed++;
+            if (changed * 4 >= steps * 3) found.Add(c);
+        }
+        return found.ToArray();
+    }
+
+    // Pure: is it time to look at the desk's picture? From Ahead of the timeout, so a video is
+    // known before Windows or the helper acts on it. With the desk dark, only just after a video
+    // was seen: that is a desk that went dark under it, which the log must show.
+    public static bool LookDue(double idle, double timeout, bool lit, double sinceSeen, double sinceLook) {
+        if (timeout <= 0 || idle < timeout - Ahead || sinceLook < LookEvery) return false;
+        return lit || sinceSeen < Hold + 2 * SampleEvery;
+    }
+
+    // Pure: does media keep the desk on? While it plays and for Hold after, then for Grace after
+    // the helper let the displays go: Windows may be switching them off just then, and a DDC/CI
+    // standby sent on top of that is what left a Dell with half a picture on 2026-12-14.
+    public static bool KeepsOn(double sinceMedia, double sinceRelease) {
+        return sinceMedia < Hold || sinceRelease < DeskBlank.Grace;
+    }
+
+    // Pure: one line of desk-video.log. `power`: the desk monitors' VCP 0xD6 (DeskBlank.Power).
+    public static string Sample(int power, bool displayOn, double idle, double timeout, string app, bool video, bool sound, bool game) {
+        return "power=" + power + " display=" + (displayOn ? "on" : "off") + " idle=" + Math.Round(idle) + " timeout=" + Math.Round(timeout)
+            + " app=" + (app ?? "-").Replace(' ', '_') + " video=" + (video ? 1 : 0) + " sound=" + (sound ? 1 : 0) + " game=" + (game ? 1 : 0);
+    }
+
+    // One monitor's picture as Cols x Rows grey cells, each the average of its pixels; null when
+    // the screen cannot be read (a locked or secure desktop).
+    static byte[] Grab(Rectangle r) {
+        try {
+            using (var b = new Bitmap(Cols, Rows, System.Drawing.Imaging.PixelFormat.Format32bppRgb)) {
+                using (var g = Graphics.FromImage(b)) {
+                    IntPtr to = g.GetHdc(), from = GetDC(IntPtr.Zero);
+                    try {
+                        SetStretchBltMode(to, 4 /*HALFTONE: averages*/);
+                        if (!StretchBlt(to, 0, 0, Cols, Rows, from, r.X, r.Y, r.Width, r.Height, 0x00CC0020 /*SRCCOPY*/)) return null;
+                    } finally { ReleaseDC(IntPtr.Zero, from); g.ReleaseHdc(to); }
+                }
+                var cells = new byte[Cols * Rows];
+                for (int i = 0; i < cells.Length; i++) {
+                    var c = b.GetPixel(i % Cols, i / Cols);
+                    cells[i] = (byte)((c.R * 3 + c.G * 6 + c.B) / 10);
+                }
+                return cells;
+            }
+        } catch (Exception) { return null; }
+    }
+
+    // The video on these monitors now, null for none: the app whose window shows the most moving
+    // cells, at least MinCells; a game only when nothing else does (one on the other desk monitor
+    // moves more than the video beside it). Takes about two seconds; never on the helper's thread.
+    public static Seen Look(Rectangle[] monitors) {
+        var frames = monitors.Select(m => new byte[Frames][]).ToArray();
+        for (int f = 0; f < Frames; f++) {
+            if (f > 0) Thread.Sleep(GapMs);
+            for (int m = 0; m < monitors.Length; m++) frames[m][f] = Grab(monitors[m]);
+        }
+        var cells = new Dictionary<int, int>();
+        for (int m = 0; m < monitors.Length; m++) {
+            var r = monitors[m];
+            foreach (int c in Steady(frames[m])) {
+                var at = new N.POINT { X = r.X + (2 * (c % Cols) + 1) * r.Width / (2 * Cols), Y = r.Y + (2 * (c / Cols) + 1) * r.Height / (2 * Rows) };
+                uint pid; N.GetWindowThreadProcessId(N.GetAncestor(N.WindowFromPoint(at), 2), out pid);
+                int had; cells.TryGetValue((int)pid, out had); cells[(int)pid] = had + 1;
+            }
+        }
+        Seen game = null;
+        foreach (var app in cells.Where(kv => kv.Value >= MinCells).OrderByDescending(kv => kv.Value)) {
+            string name = "pid " + app.Key, path = "";
+            try { using (var p = Process.GetProcessById(app.Key)) { name = p.ProcessName; try { path = p.MainModule.FileName; } catch (Exception) { } } } catch (Exception) { }
+            var seen = new Seen { At = DateTime.Now, App = name, Cells = app.Value, Game = DeskBlank.IsGame(path, name, Game.Process) };
+            if (!seen.Game) return seen;
+            game = game ?? seen;
+        }
+        return game;
+    }
+
+    static double Since(DateTime t) { return (DateTime.Now - t).TotalSeconds; }
+
+    // Once a tick, on the helper's thread: reads the desk's sound, starts a look when one is due,
+    // and returns the app whose media keeps the desk on, null for none.
+    public static string Tick(double idle, double timeout, bool displayOn, bool blanked) {
+        bool near = timeout > 0 && idle >= timeout - Ahead;
+        string sound = near && displayOn ? DeskBlank.MediaNow() : null;
+        if (sound != null) { soundAt = DateTime.Now; soundApp = sound; }
+        var seen = Latest;
+        // a game keeps the desk on by being focused or by its sound, as before; its picture is not media
+        double sinceVideo = seen == null || seen.Game ? double.MaxValue : Since(seen.At);
+        if (LookDue(idle, timeout, displayOn && !blanked, sinceVideo, Since(looked))) {
+            looked = DateTime.Now;
+            Begin(area ?? DeskArea.Screens().Select(s => s.Bounds).ToArray(), idle, timeout, displayOn, sound);
+        }
+        HoldDisplays(near && !blanked && sinceVideo < Hold);
+        if (!near || !KeepsOn(Math.Min(sinceVideo, Since(soundAt)), Since(released))) return null;
+        return seen != null && sinceVideo <= Since(soundAt) ? seen.App : soundApp ?? "a video";
+    }
+
+    // Looks on a worker, then records the sample when one is due. False while one still runs.
+    static bool Begin(Rectangle[] monitors, double idle, double timeout, bool displayOn, string sound) {
+        if (Interlocked.CompareExchange(ref looking, 1, 0) != 0) return false;
+        new Thread(() => {
+            try {
+                var found = Look(monitors);
+                if (found != null) Latest = found;
+                if ((found == null && sound == null) || idle < timeout + DeskBlank.Grace || Since(sampled) < SampleEvery) return;
+                sampled = DateTime.Now;
+                Record(Sample(DeskBlank.Power(-1), displayOn, idle, timeout, found != null ? found.App : sound, found != null, sound != null,
+                    found != null ? found.Game : DeskBlank.IsGame("", sound, Game.Process)));
+            } catch (Exception ex) { Cfg.Warn("looking for a video on the desk failed: " + ex.Message); }
+            finally { Interlocked.Exchange(ref looking, 0); }
+        }) { IsBackground = true, Name = "desk-video" }.Start();
+        return true;
+    }
+
+    // Keeps Windows from switching the displays off while a video plays on the desk. A call only
+    // when it changes; always from the helper's thread, since Windows keeps the hold per thread.
+    public static void HoldDisplays(bool on) {
+        if (on == holding) return;
+        holding = on;
+        if (!on) released = DateTime.Now;
+        SetThreadExecutionState(on ? 0x80000002 /*ES_CONTINUOUS | ES_DISPLAY_REQUIRED*/ : 0x80000000);
+        Cfg.Log(on ? "a video is playing on the desk -> holding the displays on" : "no video on the desk any more -> the displays may switch off");
+    }
+
+    // One line a minute, only while media plays on an idle desk: years before its size matters.
+    static void Record(string line) {
+        Directory.CreateDirectory(dir);
+        File.AppendAllText(Path.Combine(dir, "desk-video.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + line + Environment.NewLine);
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int mode);
+    [DllImport("gdi32.dll")] static extern bool StretchBlt(IntPtr to, int x, int y, int w, int h, IntPtr from, int sx, int sy, int sw, int sh, uint rop);
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+
+    static double Num(string s) { return double.Parse(s, System.Globalization.CultureInfo.InvariantCulture); }
+
+    // `TvShell.exe desk-video look`: the live desk, read-only: prints `app=<name|-> cells=<n> game=<0|1>`.
+    // `TvShell.exe desk-video area <x,y,w,h>`: the same for one area of the screen.
+    // `TvShell.exe desk-video steady <hex frame>...`: prints `steady=<cell,...|->` (two digits a cell).
+    // `TvShell.exe desk-video due <idle> <timeout> <lit> <since seen> <since look>`: exits 1 to look.
+    // `TvShell.exe desk-video keeps <since media> <since release>`: exits 1 when the desk stays on.
+    // `TvShell.exe desk-video tick <folder> <x,y,w,h> <idle> <timeout> <ticks>`: Tick, once a second,
+    //     on one area as if the desk were that idle; desk-video.log goes to <folder>, never to the
+    //     real one, which is evidence. Prints `keeps=<app|-> holding=<0|1>` after the last.
+    // `TvShell.exe desk-video sample <power> <display on> <idle> <timeout> <app> <video> <sound> <game>`.
+    // Exit 0 otherwise; 254 on bad arguments.
+    public static int Cli(string[] args) {
+        var what = args.Length > 1 ? args[1] : "";
+        try {
+            if ((what == "look" && args.Length == 2) || (what == "area" && args.Length == 3)) {
+                Rectangle[] monitors;
+                if (what == "look") {
+                    TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
+                    monitors = DeskArea.Screens().Select(s => s.Bounds).ToArray();
+                } else {
+                    var r = args[2].Split(',').Select(int.Parse).ToArray();
+                    if (r.Length != 4) return 254;
+                    monitors = new[] { new Rectangle(r[0], r[1], r[2], r[3]) };
+                }
+                var seen = Look(monitors);
+                Console.WriteLine(seen == null ? "app=- cells=0 game=0" : "app=" + seen.App.Replace(' ', '_') + " cells=" + seen.Cells + " game=" + (seen.Game ? 1 : 0));
+                return 0;
+            }
+            if (what == "steady") {
+                var found = Steady(args.Skip(2).Select(a => Enumerable.Range(0, a.Length / 2).Select(i => Convert.ToByte(a.Substring(2 * i, 2), 16)).ToArray()).ToArray());
+                Console.WriteLine("steady=" + (found.Length == 0 ? "-" : string.Join(",", found)));
+                return 0;
+            }
+            if (what == "due" && args.Length == 7) return LookDue(Num(args[2]), Num(args[3]), args[4] == "1", Num(args[5]), Num(args[6])) ? 1 : 0;
+            if (what == "keeps" && args.Length == 4) return KeepsOn(Num(args[2]), Num(args[3])) ? 1 : 0;
+            if (what == "tick" && args.Length == 7) {
+                var r = args[3].Split(',').Select(int.Parse).ToArray();
+                if (r.Length != 4) return 254;
+                dir = args[2]; area = new[] { new Rectangle(r[0], r[1], r[2], r[3]) };
+                TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
+                double idle = Num(args[4]), timeout = Num(args[5]);
+                string keeps = null;
+                for (int i = int.Parse(args[6]); i > 0; i--) { keeps = Tick(idle, timeout, true, false); Thread.Sleep(1000); }
+                Console.WriteLine("keeps=" + (keeps ?? "-").Replace(' ', '_') + " holding=" + (holding ? 1 : 0));
+                return 0;
+            }
+            if (what == "sample" && args.Length == 10) {
+                Console.WriteLine(Sample(int.Parse(args[2]), args[3] == "1", Num(args[4]), Num(args[5]), args[6], args[7] == "1", args[8] == "1", args[9] == "1"));
+                return 0;
+            }
+        } catch (FormatException) { } catch (OverflowException) { }
+        return 254;
+    }
+}
+
 static class Pad {
     // Report id plus three button bytes, Home and Capture masked off (Home opens Steam's menu), or
     // null for a report that carries no buttons this reads.
@@ -3346,6 +3574,7 @@ static class Program {
         if (mode == "pad-used-last") return PadFocus.UsedLastCli(args);
         if (mode == "tv-seat") return TvSeat.Cli(args);
         if (mode == "desk-blank") return DeskBlank.Cli(args);
+        if (mode == "desk-video") return DeskVideo.Cli(args);
         if (mode == "audio") return Audio.Cli(args);
         if (mode == "trace") return Trace.Cli(args);
         if (mode == "pad-names") return PadNames.Cli(args);
@@ -5184,7 +5413,9 @@ class Helper : Form {
                     uint pid; N.GetWindowThreadProcessId(N.GetForegroundWindow(), out pid);
                     try { using (var p = Process.GetProcessById((int)pid)) { string path = ""; try { path = p.MainModule.FileName; } catch { } gameOnDesk = DeskBlank.IsGame(path, p.ProcessName, Game.Process); } } catch { }
                 }
-                if (due && !gameOnDesk) media = DeskBlank.MediaNow();
+                // asked from before the timeout on, so a video is known by the time it is due
+                var playing = DeskVideo.Tick(idle, timeout, on, DeskBlank.Blanked);
+                if (due && !gameOnDesk) media = playing;
                 if (media != deskMediaLogged) {
                     if (media != null) Cfg.Log("desk idle, but " + media + " is playing on the desk -> desk monitors left on");
                     else if (due) Cfg.Log("nothing playing on the desk any more (" + deskMediaLogged + " was)");
@@ -5193,7 +5424,7 @@ class Helper : Form {
                 var act = DeskBlank.Plan(idle, timeout, DeskBlank.Blanked, on, gameOnDesk, media != null);
                 // on a worker: a monitor waking from standby holds DDC/CI for seconds (DeskBlank.Begin)
                 DeskBlank.Begin(act, DeskBlank.Blanked, DeskBlank.Power, b => DeskBlank.Blanked = b);
-            }
+            } else DeskVideo.HoldDisplays(false);
         } catch (Exception ex) { Fault("desk blank", ex); }
 
         Stall.Enter("the tick: the primary display");

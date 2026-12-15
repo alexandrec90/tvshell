@@ -1,11 +1,14 @@
 """`checks/desk_media.py`: the measurement behind the `desk-media` acceptance check.
 
-It must count a desk monitor in standby under something playing on the desk, and nothing else.
+It must count a desk monitor dark under something playing on the desk, and it must not pass
+with nothing to test: its first version did, sampled 16 s after the last input with a game as
+the media (2026-12-14).
 """
 
 import importlib.util
 import sys
 import tomllib
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,28 +21,118 @@ desk_media = importlib.util.module_from_spec(spec)
 sys.modules["desk_media_check"] = desk_media
 spec.loader.exec_module(desk_media)
 
+NOW = datetime(2026, 12, 14, 23, 0, 0)
+BUILT = NOW - timedelta(hours=2)
+AT_DESK = "power=1 timeout=600 idle=16 media=-"
+NOTHING = "app=- cells=0 game=0"
+
+
+def line(ago_min: float = 5, **over) -> str:
+    said = {
+        "power": 1,
+        "display": "on",
+        "idle": 700,
+        "timeout": 600,
+        "app": "chrome",
+        "video": 1,
+        "sound": 1,
+        "game": 0,
+    } | over
+    when = NOW - timedelta(minutes=ago_min)
+    return f"{when:%Y-%m-%d %H:%M:%S} " + " ".join(f"{k}={v}" for k, v in said.items())
+
+
+def measure(*log: str, read: str = AT_DESK, look: str = NOTHING) -> dict[str, int]:
+    return desk_media.measure(read + "\r\n", look + "\r\n", log, BUILT, NOW)
+
+
+def passes(readings: dict[str, int]) -> bool:
+    bounds = tomllib.loads((REPO / "checks" / "desk-media.toml").read_text(encoding="utf-8"))
+    return all(
+        readings[name] <= bound.get("max", float("inf"))
+        and readings[name] >= bound.get("min", float("-inf"))
+        for name, bound in bounds["measure"].items()
+    )
+
+
+def test_the_sample_that_passed_with_nothing_to_test_no_longer_does():
+    readings = measure(read="power=1 timeout=600 idle=16 media=D2R")
+    assert readings["standby_while_desk_media"] == 0
+    assert not passes(readings)
+
+
+def test_videos_left_playing_with_the_desk_lit_pass():
+    readings = measure(*(line(ago) for ago in (5, 4, 3)))
+    assert readings["idle_desk_video_minutes"] == 3
+    assert passes(readings)
+
 
 @pytest.mark.parametrize(
-    ("line", "readings"),
+    "dark",
     [
-        # fault, playing, standby, idle past the timeout
-        ("power=4 timeout=600 idle=900 media=chrome", (1, 1, 1, 1)),
-        ("power=1 timeout=600 idle=900 media=chrome", (0, 1, 0, 1)),
-        ("power=4 timeout=600 idle=900 media=-", (0, 0, 1, 1)),
-        ("power=1 timeout=600 idle=629 media=-", (0, 0, 0, 0)),
-        ("power=-1 timeout=0 idle=900 media=-", (0, 0, 0, 0)),  # no answer, never times out
+        {"power": 4},  # the helper's DDC/CI standby
+        {"power": -1, "display": "off"},  # Windows' own timeout
+        {"power": 4, "sound": 0},  # a muted video
+        {"power": 4, "video": 0},  # seen by its sound alone
     ],
 )
-def test_measure(line, readings):
-    assert tuple(desk_media.measure(line + "\r\n").values()) == readings
+def test_one_dark_minute_under_media_fails(dark):
+    readings = measure(*(line(ago) for ago in (9, 8, 7, 6)), line(5, **dark))
+    assert readings["standby_while_desk_media"] == 1
+    assert not passes(readings)
 
 
-def test_an_older_helper_without_the_media_reading_is_not_read_as_a_pass():
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"idle": 629},  # not yet past the timeout and its grace
+        {"timeout": 0},  # monitors that never time out test nothing
+        {"video": 0},  # music
+        {"game": 1, "app": "somegame"},
+        {"app": "WindowsTerminal"},  # scrolling output is no video
+    ],
+)
+def test_what_is_not_a_video_on_an_idle_desk_does_not_count_as_the_case(other):
+    assert measure(line(**other))["idle_desk_video_minutes"] == 0
+
+
+def test_an_older_helper_counts_for_the_case_and_not_for_the_fault():
+    readings = measure(line(180, power=4), line(179))
+    assert readings["standby_while_desk_media"] == 0
+    assert readings["idle_desk_video_minutes"] == 2
+    assert readings["idle_desk_video_minutes_this_helper"] == 0
+
+
+@pytest.mark.parametrize(
+    ("read", "look", "fault"),
+    [
+        ("power=4 timeout=600 idle=900 media=chrome", NOTHING, 1),
+        ("power=4 timeout=600 idle=900 media=-", "app=chrome cells=900 game=0", 1),  # muted
+        ("power=4 timeout=600 idle=900 media=-", NOTHING, 0),
+        ("power=1 timeout=600 idle=900 media=chrome", NOTHING, 0),
+        ("power=-1 timeout=0 idle=900 media=chrome", NOTHING, 0),  # no answer is no standby
+    ],
+)
+def test_the_moment_of_the_run_counts_too(read, look, fault):
+    assert measure(read=read, look=look)["standby_while_desk_media"] == fault
+
+
+def test_a_helper_that_answers_otherwise_is_not_read_as_a_pass():
     with pytest.raises(ValueError, match="not a desk-blank read line"):
-        desk_media.measure("power=1 timeout=600 idle=3")
+        measure(read="power=1 timeout=600 idle=3")
+    with pytest.raises(ValueError, match="not a desk-video look line"):
+        measure(look="")
 
 
-def test_the_check_bounds_what_the_script_prints():
-    check = tomllib.loads((REPO / "checks" / "desk-media.toml").read_text(encoding="utf-8"))
-    assert check["measure"] == {"standby_while_desk_media": {"max": 0}}
-    assert "desk_media.py" in check["run"][0]
+def test_report_reads_the_log_and_survives_its_absence(monkeypatch, tmp_path, capsys):
+    exe = tmp_path / "TvShell.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(
+        desk_media, "ask", lambda _exe, mode, _arg: AT_DESK if mode == "desk-blank" else NOTHING
+    )
+    log = tmp_path / "desk-video.log"
+    assert desk_media.main(["report", str(exe), str(log)]) == 0
+    assert "idle_desk_video_minutes = 0\n" in capsys.readouterr().out
+    log.write_text(line() + "\n" + "half a li", encoding="utf-8")
+    assert desk_media.main(["report", str(exe), str(log)]) == 0
+    assert "idle_desk_video_minutes = 1\n" in capsys.readouterr().out
