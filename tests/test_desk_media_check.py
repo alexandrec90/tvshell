@@ -61,6 +61,14 @@ def test_the_sample_that_passed_with_nothing_to_test_no_longer_does():
     assert not passes(readings)
 
 
+def test_the_check_waits_for_the_minutes_only_the_owner_brings_about():
+    """Not having left a video playing yet is no fail of the fix; a dark minute still is."""
+    check = tomllib.loads((REPO / "checks" / "desk-media.toml").read_text(encoding="utf-8"))
+    assert check["case"] == "idle_desk_video_minutes"
+    assert check["measure"][check["case"]] == {"min": 3}
+    assert check["case"] in measure()
+
+
 def test_videos_left_playing_with_the_desk_lit_pass():
     readings = measure(*(line(ago) for ago in (5, 4, 3)))
     assert readings["idle_desk_video_minutes"] == 3
