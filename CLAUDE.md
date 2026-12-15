@@ -224,7 +224,11 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   "display required", so Windows' monitor timeout never fires. Who holds it cannot be read
   without admin (the execution state shows only the caller's own requests), so a hold is
   inferred: the timeout has passed by 30 s with no keyboard, mouse or controller input and
-  Windows still reports the displays on. Every desk monitor then goes to DDC/CI standby and
+  Windows still reports the displays on. **Media playing on the desk keeps it on** (the owner,
+  2026-12-14): a desk video holds the displays exactly as Kodi does, so an active Windows audio
+  session whose app has its main window on the desk stops the standby (`MediaOnDesk`; Chrome
+  plays from a windowless child, so such a process stands for its parent). It goes by sound: a
+  video with no audio stream is not seen. Otherwise every desk monitor goes to DDC/CI standby and
   wakes at the next input; the display layout is never touched. The DDC/CI calls run on a
   worker (`DeskBlank.Begin`): a wake from standby held the helper's thread 19.7 s on
   2026-12-13, and focus changes reached it 11 s late. **Open question:** once,

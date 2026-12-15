@@ -4,6 +4,8 @@ Which app holds "display required" cannot be read without admin rights, so a hol
 inferred: the monitor timeout has passed by ``Grace`` (30 s) with no input and Windows still
 reports the displays on. Regression: the first version read the system execution state,
 which shows only the caller's own requests, so it never saw Kodi's hold and never acted.
+Regression: a video playing on the desk holds the displays on just as Kodi does, so the desk
+went to standby under it (the owner, 2026-12-14). An app on the desk playing sound keeps it on.
 The cases run through the exe's ``desk-blank`` mode, whose exit code is the answer.
 """
 
@@ -39,6 +41,15 @@ COVERS = (
     "DeskBlank.TimeoutSeconds",
     "DeskBlank.IdleSeconds",
     "mode:desk-blank",
+    "DeskBlank.MediaOnDesk",
+    "DeskBlank.MediaNow",
+    "DeskBlank.Media",
+    "DeskBlank.MainWindows",
+    "DeskBlank.Chains",
+    "Audio.PlayingPids",
+    "Audio.Release",
+    "Audio.Cli",
+    "mode:audio",
 )
 
 
@@ -55,8 +66,9 @@ def plan(
     display_on: bool,
     game_on_desk: bool = False,
     timeout: int = TIMEOUT,
+    media_on_desk: bool = False,
 ) -> int:
-    flags = [str(int(b)) for b in (blanked, display_on, game_on_desk)]
+    flags = [str(int(b)) for b in (blanked, display_on, game_on_desk, media_on_desk)]
     return run(exe, "plan", str(idle), str(timeout), *flags).returncode
 
 
@@ -84,6 +96,51 @@ def test_plan(exe, idle, blanked, display_on, game_on_desk, expected):
     assert plan(exe, idle, blanked, display_on, game_on_desk) == expected
 
 
+def test_media_playing_on_the_desk_keeps_it_on(exe):
+    assert plan(exe, 5000, blanked=False, display_on=True, media_on_desk=True) == LEAVE
+    assert plan(exe, 5000, blanked=False, display_on=True, media_on_desk=False) == OFF
+    # and it never holds back the wake of a desk already in standby
+    assert plan(exe, 1, blanked=True, display_on=True, media_on_desk=True) == ON
+
+
+# The process table of a desk browser (10, its audio service 11), the TV's browser (20, its audio
+# service 21) and Kodi (32) under its launcher (31) under Steam (30), which has a desk window.
+TABLE = ("10:1:100", "11:10:110", "20:1:100", "21:20:110", "30:1:50", "31:30:60", "32:31:70")
+
+
+@pytest.mark.parametrize(
+    ("playing", "desk", "windowed", "table", "found"),
+    [
+        ("11", "10,30", "10,20,30,32", TABLE, 10),  # a video in the desk's browser
+        ("10", "10,30", "10,20,30,32", TABLE, 10),  # an app playing from its own process
+        ("21", "10,30", "10,20,30,32", TABLE, 0),  # YouTube on the TV
+        ("32", "10,30", "10,20,30,32", TABLE, 0),  # Kodi on the TV is not Steam's desk window
+        ("21,11", "10", "10,20", TABLE, 10),  # both at once: the desk's counts
+        ("0", "10", "10", TABLE, 0),  # Windows' own sounds
+        ("-", "10", "10", TABLE, 0),  # nothing playing
+        ("11", "-", "10", TABLE, 0),  # the browser is minimised
+        ("11", "10", "10", ("10:1:200", "11:10:110"), 0),  # the parent's id was reused
+        ("14", "10", "10", ("10:1:1", "12:10:2", "13:12:3", "14:13:4"), 0),  # three levels up
+        ("99", "10", "10", TABLE, 0),  # a process already gone
+    ],
+)
+def test_which_playing_process_is_on_the_desk(exe, playing, desk, windowed, table, found):
+    done = run(exe, "media", playing, desk, windowed, *table)
+    assert (done.returncode, done.stdout.strip()) == (0, f"found={found}")
+
+
+def test_the_live_audio_sessions_are_listed(exe):
+    # Read-only. A runner may have no audio service: that is exit 1 and an error line, no crash.
+    done = subprocess.run(  # noqa: S603 - our own build
+        [str(exe), "audio", "playing"], capture_output=True, text=True, check=False, timeout=30
+    )
+    assert done.returncode in (0, 1), done.stdout + done.stderr
+    shape = r"\d+ .+" if done.returncode == 0 else r"error .+"
+    assert all(re.fullmatch(shape, line) for line in done.stdout.splitlines()), done.stdout
+    bad = subprocess.run([str(exe), "audio"], check=False, timeout=30)  # noqa: S603 - our own build
+    assert bad.returncode == BAD
+
+
 def test_a_never_timeout_never_blanks_and_wakes_a_blanked_desk(exe):
     # The power plan set to never turn the monitor off, or the tray toggle off (which passes 0).
     assert plan(exe, 5000, blanked=False, display_on=True, timeout=0) == LEAVE
@@ -93,9 +150,12 @@ def test_a_never_timeout_never_blanks_and_wakes_a_blanked_desk(exe):
 @pytest.mark.parametrize(
     "args",
     [
-        ("plan", "x", "600", "0", "1", "0"),
-        ("plan", "5", "600", "0", "2", "0"),
-        ("plan", "5", "600", "0", "1"),
+        ("plan", "x", "600", "0", "1", "0", "0"),
+        ("plan", "5", "600", "0", "2", "0", "0"),
+        ("plan", "5", "600", "0", "1", "0"),
+        ("media", "x", "-", "-"),
+        ("media", "1", "-", "-", "1:2"),
+        ("media", "1", "-"),
         ("display-state", "x"),
         ("nope",),
         (),
@@ -227,7 +287,7 @@ def test_read_reports_the_live_inputs(exe):
     # its signal on), so either outcome passes, but a reply must be a real power mode.
     done = run(exe, "read")
     assert done.returncode in (0, 255), done.stdout + done.stderr
-    found = re.fullmatch(r"power=(-?\d+) timeout=(\d+) idle=(\d+)", done.stdout.strip())
+    found = re.fullmatch(r"power=(-?\d+) timeout=(\d+) idle=(\d+) media=\S+", done.stdout.strip())
     assert found, done.stdout
     assert (done.returncode == 0) == (1 <= int(found.group(1)) <= 5)
     query = subprocess.run(  # noqa: S603 - Windows' powercfg by absolute path, fixed arguments

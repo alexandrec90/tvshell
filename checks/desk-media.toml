@@ -1,0 +1,27 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# Sampled at the moment it runs: whether a desk monitor answers DDC/CI as in standby (VCP
+# 0xD6 read straight from the monitors) while an app with a window on the desk is playing
+# sound (Windows' audio sessions). The checker can play a YouTube video on a desk monitor,
+# leave the PC alone past the power plan's monitor timeout plus 30 s, and run it.
+
+request = "I don't want monitors to turn off when there's any media playing on them, like a youtube video."
+symptom = "The desk monitors went to standby while a video was playing on them, with nobody touching the keyboard or mouse."
+asked = "2026-12-14"
+# The PC with the desk monitors and the helper.
+on = "DESKTOP-ML5F3PJ"
+
+run = [
+  '"{python}" "{checkout}\checks\desk_media.py" report "{home}\TvShell\TvShell.exe"',
+]
+
+# A desk monitor in standby while something on the desk is playing.
+[measure.standby_while_desk_media]
+max = 0
+
+# Printed so the checker sees whether the sample held the case: desk_media_playing (1 while
+# an app on the desk plays sound), desk_standby (1 while a desk monitor is in standby) and
+# idle_past_timeout (1 once the desk has been idle past the monitor timeout and its 30 s grace)
+# are not bounded.
