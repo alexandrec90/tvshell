@@ -227,8 +227,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   Windows still reports the displays on. **Media playing on the desk keeps it on** (the owner,
   2026-12-14): a desk video holds the displays exactly as Kodi does, so an active Windows audio
   session whose app has its main window on the desk stops the standby (`MediaOnDesk`; Chrome
-  plays from a windowless child, so such a process stands for its parent). It goes by sound: a
-  video with no audio stream is not seen. Otherwise every desk monitor goes to DDC/CI standby and
+  plays from a windowless child, so such a process stands for its parent). A muted
+  video is seen by its picture (`DeskVideo`), and the helper then holds the displays on itself.
+  Media counts for 3 minutes after it was last seen. Each such minute goes to `desk-video.log`,
+  the evidence of the `desk-media` check: never write to it by hand. Otherwise every desk monitor goes to DDC/CI standby and
   wakes at the next input; the display layout is never touched. The DDC/CI calls run on a
   worker (`DeskBlank.Begin`): a wake from standby held the helper's thread 19.7 s on
   2026-12-13, and focus changes reached it 11 s late. **Open question:** once,
