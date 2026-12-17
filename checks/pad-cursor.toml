@@ -3,8 +3,16 @@
 # again on every half-hourly health run once it passes.
 #
 # The pointer the controller moves in the game's menus is Windows' own cursor. The helper's
-# trace records where Windows says that cursor is, and whether it is shown, while the owner
-# plays the game on the TV with the controller and nobody touches the mouse.
+# trace records where Windows says that cursor is, and whether it is shown, what the controller
+# holds, and which window has focus, while the owner plays the game on the TV.
+#
+# The first version passed with the fault on screen (2026-12-16, 20:01:21): the helper traced
+# nothing of the cursor for 5 s after the mouse, the same 5 s it kept the cursor on the Dell. So
+# the stick's own use is now counted against who has the cursor, whatever the helper traces of
+# where it is; that passage reads stick_left_without_cursor = 1. And a cursor on the TV counts
+# only in a menu: shown for half a second or more and moved by the stick meanwhile, not the
+# 0.1 s flash as the game takes focus. The cursor is not in the tv-shots screenshots, which
+# never include it; they do show which menu was open.
 
 request = "Playing the game, the cursor remains hidden: the cursor the controller moves to navigate the menus, not the mouse cursor."
 symptom = "In the game's menus on the TV no cursor showed; it was stuck on the left side of the second Dell and moved along that monitor's edge with the controller's left stick (2026-12-16)."
@@ -18,12 +26,17 @@ run = [
   '"{python}" "{checkout}\checks\pad_cursor.py" report "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe"',
 ]
 
-# The controller's cursor came up on the TV.
+# The left stick moved a cursor shown on the TV: the owner navigating one of the game's menus.
 [measure.cursor_shown_on_tv]
 min = 1
 
 # It never came up on a desk monitor instead.
 [measure.cursor_shown_off_tv]
+max = 0
+
+# And the stick was never used for 2 s or more in the focused game with the cursor still on the
+# desk, going back and forth between mouse and controller included.
+[measure.stick_left_without_cursor]
 max = 0
 
 # The other half, asked on 2026-12-11: moving the mouse brings the cursor back to the desk,
