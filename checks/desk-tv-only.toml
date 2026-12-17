@@ -1,0 +1,38 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written by the robo QA of 2026-12-16 from what #136 and #141 promised, since that QA could not
+# see it happen: from the day #141 was installed, media or a game at the desk, or Windows' own
+# timeout, always came first. It was last seen on 2026-12-14, on the builds of #133 and #136.
+#
+# A pass needs the real thing: both Dells in standby while something on the TV held the displays
+# on, and back on when somebody returned, both read from the monitors by the helper before it
+# logs them. To make the case: leave Kodi or YouTube playing on the TV with nothing playing and
+# no game in front at the desk, and touch no mouse, keyboard or controller for 11 minutes.
+
+request = "When only the TV plays and nobody is at the desk, the desk monitors still go to standby, and they come back on when someone returns (promised by #136 and #141)."
+symptom = "The desk monitors stay lit while only the TV plays, long after the monitor timeout, or stay dark once somebody is back at the desk."
+asked = "2026-12-16"
+# The PC with the desk monitors, the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner brings this about, by watching the TV away from the desk.
+case = "tv_only_standbys"
+
+# Counted from the install of #141, whose helper first had both this standby and the media rule.
+run = [
+  '"{python}" "{checkout}\checks\desk_tv_only.py" report "{home}\TvShell\TvShell.exe" "{home}\AppData\Local\TvShell" --since 2026-12-15T11:00:00',
+]
+
+# Every desk monitor went to standby with the displays held on, and came back.
+[measure.tv_only_standbys]
+min = 1
+
+# The monitors never refused it.
+[measure.desk_standby_refused]
+max = 0
+
+# The desk is not lit now, five minutes past the timeout, with nothing at the desk to keep it on.
+[measure.desk_lit_under_tv_only]
+max = 0
+
+# Nor dark now with somebody back at it.
+[measure.desk_dark_with_someone_back]
+max = 0
