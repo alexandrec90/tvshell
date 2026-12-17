@@ -393,10 +393,23 @@ static class DeskArea {
 // is that cursor, which the game places itself: kept on the desk (DeskArea.Clip), it slid along the
 // second Dell's edge with the stick while the TV showed none (2026-12-16). Left to the game whenever
 // the game has focus, it was trapped on the TV, out of the desk mouse's reach (2026-12-11). So the
-// controller has it while the mouse is still, and a hand on the mouse takes it back at once.
+// seat used last has it: a hand on the mouse takes it at once, the controller once the mouse stops.
 static class GameCursor {
-    // Seconds the mouse must be still before a controller press may take the cursor from the desk.
-    public const double MouseStill = 5;
+    // Seconds the mouse must be still before the controller may take the cursor from the desk: only
+    // long enough not to fight a hand still moving it. At 5 s the owner, going back and forth
+    // between the two, was left with the cursor on the Dell's edge again (2026-12-16, 20:01:21).
+    public const double MouseStill = 0.5;
+
+    // Pure: whether a report shows the controller in use: a button held, or the left stick, which
+    // moves the cursor, pushed at all. A held or gentle push counts, unlike Pad.Pressed, which
+    // wants a new one past 900: the game moves the cursor for either.
+    public static bool PadUsed(byte[] rep) {
+        if (rep.Length >= 12 && rep[0] == 0x30) {
+            int x = rep[6] | (rep[7] & 0x0F) << 8, y = rep[7] >> 4 | rep[8] << 4;
+            return rep[3] != 0 || (rep[4] & 0x0F) != 0 || rep[5] != 0 || Math.Abs(x - 2048) > 500 || Math.Abs(y - 2048) > 500;
+        }
+        return rep.Length >= 4 && rep[0] == 0x3F && (rep[1] != 0 || (rep[2] & 0x0F) != 0 || rep[3] < 8);
+    }
 
     // Pure: whether the game has the cursor. `gameHasTv`: the game is on the TV and has focus.
     public static bool Lend(bool gameHasTv, double sinceMouse, double sincePad) {
@@ -415,13 +428,17 @@ static class GameCursor {
     // `TvShell.exe game-cursor lend <game has the TV 0|1> <s since mouse> <s since controller>`:
     // exits 1 when the game has the cursor, 0 when the desk does.
     // `TvShell.exe game-cursor listen`: exits 0 when Windows accepts Listen on and then off.
-    // Both exit 254 on bad arguments.
+    // `TvShell.exe game-cursor pad <report hex>`: exits 1 when the report shows it in use, else 0.
+    // All exit 254 on bad arguments.
     public static int Cli(string[] args) {
         if (args.Length == 2 && args[1] == "listen") {
             using (var f = new Form()) return Listen(f.Handle, true) && Listen(f.Handle, false) ? 0 : 1;
         }
-        int mouse, pad;
-        if (args.Length != 5 || args[1] != "lend" || !int.TryParse(args[3], out mouse) || !int.TryParse(args[4], out pad)) return 254;
+        if (args.Length == 3 && args[1] == "pad") return PadUsed(Pad.Hex(args[2])) ? 1 : 0;
+        double mouse, pad;
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var num = System.Globalization.NumberStyles.Float;
+        if (args.Length != 5 || args[1] != "lend" || !double.TryParse(args[3], num, inv, out mouse) || !double.TryParse(args[4], num, inv, out pad)) return 254;
         return Lend(args[2] == "1", mouse, pad) ? 1 : 0;
     }
 }
@@ -4822,6 +4839,7 @@ class Helper : Form {
     // The one exception is the controller playing the game on the TV, while the mouse is still
     // (GameCursor): then the cursor is confined to the TV instead.
     DateTime lastMouse = DateTime.MinValue;      // a hand on the mouse (WndProc), heard only while mouseHeard
+    DateTime lastPadUse = DateTime.MinValue;     // the controller in use, held sticks included (OnPadReport)
     bool mouseHeard = false, mouseFailed = false, cursorLent = false;
     N.POINT deskCursor; bool deskCursorKnown = false;   // where the desk left the cursor
     string cursorTraced = "";
@@ -4837,10 +4855,11 @@ class Helper : Form {
         if (d.IsEmpty) d = Desk().Bounds;
         // Never lent unless the mouse can be heard to take it back.
         bool heard = mouseHeard && !mouseFailed;
-        double sinceMouse = (DateTime.Now - lastMouse).TotalSeconds, sincePad = (DateTime.Now - DeskBlank.LastPad).TotalSeconds;
+        double sinceMouse = (DateTime.Now - lastMouse).TotalSeconds, sincePad = (DateTime.Now - lastPadUse).TotalSeconds;
         bool lend = heard && GameCursor.Lend(gameHasTv, sinceMouse, sincePad);
         var ci = new N.CURSORINFO { Size = Marshal.SizeOf(typeof(N.CURSORINFO)) };
-        if (!cursorLent && N.GetCursorInfo(ref ci) && d.Contains(ci.At.X, ci.At.Y)) { deskCursor = ci.At; deskCursorKnown = true; }
+        // Not while the stick may be what moved it: that left the Dell's edge as the place to go back to.
+        if (!cursorLent && (!gameHasTv || sinceMouse < sincePad) && N.GetCursorInfo(ref ci) && d.Contains(ci.At.X, ci.At.Y)) { deskCursor = ci.At; deskCursorKnown = true; }
         var want = lend ? tvBounds : d;
         N.RECT cur; N.GetClipCursor(out cur);
         if (cur.L != want.Left || cur.T != want.Top || cur.R != want.Right || cur.B != want.Bottom) {
@@ -4863,7 +4882,8 @@ class Helper : Form {
             }
         }
         // What the controller's player sees, read back from Windows (checks/pad_cursor.py).
-        bool padPlays = gameHasTv && sincePad < GameCursor.MouseStill && sinceMouse >= GameCursor.MouseStill;
+        // Its own seconds, never MouseStill's: judged by that, the 5 s it once was went unrecorded.
+        bool padPlays = gameHasTv && sincePad < 5 && sincePad < sinceMouse && sinceMouse >= 1;
         string seen = "";
         if (padPlays && N.GetCursorInfo(ref ci))
             seen = (ci.Flags & 1) == 0 ? "hidden" : tvBounds.Contains(ci.At.X, ci.At.Y) ? "shown on the TV" : "shown off the TV";
@@ -4959,6 +4979,7 @@ class Helper : Form {
             }
             homeHeld = home;
         }
+        if (GameCursor.PadUsed(rep)) lastPadUse = DateTime.Now;
         bool asKeys = PadToKeys(rep);
         if (Pad.Buttons(rep) == null) return;
         bool pressed = Pad.Pressed(padReport, rep);

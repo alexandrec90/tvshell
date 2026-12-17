@@ -122,9 +122,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   the controller moves in the game's menus is that same Windows cursor (`GameCursor`): kept
   on the desk it slid along the second Dell's edge, unseen on the TV (2026-12-16), and left
   to the game whenever it had focus it was trapped there, both Dells out of the mouse's
-  reach (2026-12-11). So the game on the TV has it while the controller was used last and
-  the mouse has been still for 5 s, and any real mouse movement (raw input, which the game
-  placing the cursor does not send) puts it back where the desk left it. Keys
+  reach (2026-12-11). So the seat used last has it: the game on the TV once the
+  controller is used and the mouse has been still for half a second (5 s stranded it on the
+  Dell's edge again), the desk at any real mouse movement (raw input, which the game
+  placing the cursor does not send), back where the mouse left it. Keys
   Steam Input injects for the controller never count. Nothing automatic (a TV app
   covered, Big Picture restarted) takes focus while the desk has it. Steam switches the
   controller's report format as focus moves, so a press is only ever read against the
