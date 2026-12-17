@@ -4,9 +4,11 @@
 # timeout, always came first. It was last seen on 2026-12-14, on the builds of #133 and #136.
 #
 # A pass needs the real thing: both Dells in standby while something on the TV held the displays
-# on, and back on when somebody returned, both read from the monitors by the helper before it
-# logs them. To make the case: leave Kodi or YouTube playing on the TV with nothing playing and
-# no game in front at the desk, and touch no mouse, keyboard or controller for 11 minutes.
+# on, and back on when somebody returned, each Dell's own power state read by the helper after the
+# standby and after the wake. The helper's "to standby" line is no proof: one Dell is enough for
+# it, so one left lit passed (the checker, 2026-12-16). To make the case: leave Kodi
+# or YouTube playing on the TV with nothing playing and no game in front at the desk, and touch
+# no mouse, keyboard or controller for 11 minutes.
 
 request = "When only the TV plays and nobody is at the desk, the desk monitors still go to standby, and they come back on when someone returns (promised by #136 and #141)."
 symptom = "The desk monitors stay lit while only the TV plays, long after the monitor timeout, or stay dark once somebody is back at the desk."
@@ -16,23 +18,32 @@ on = "DESKTOP-ML5F3PJ"
 # Only the owner brings this about, by watching the TV away from the desk.
 case = "tv_only_standbys"
 
-# Counted from the install of #141, whose helper first had both this standby and the media rule.
+# Counted from the install of #141, whose helper first had both this standby and the media rule;
+# a standby can count only under a helper that reads each monitor back, so none before that one.
 run = [
   '"{python}" "{checkout}\checks\desk_tv_only.py" report "{home}\TvShell\TvShell.exe" "{home}\AppData\Local\TvShell" --since 2026-12-15T11:00:00',
 ]
 
-# Every desk monitor went to standby with the displays held on, and came back.
+# Both desk monitors read as in standby with the displays held on, and both as on after the wake.
 [measure.tv_only_standbys]
 min = 1
+
+# No monitor still read as on after a standby.
+[measure.desk_left_lit_by_standby]
+max = 0
+
+# None was still off, or silent, after a wake.
+[measure.desk_left_dark_by_wake]
+max = 0
 
 # The monitors never refused it.
 [measure.desk_standby_refused]
 max = 0
 
-# The desk is not lit now, five minutes past the timeout, with nothing at the desk to keep it on.
+# No desk monitor is lit now, five minutes past the timeout, with nothing at the desk to keep it on.
 [measure.desk_lit_under_tv_only]
 max = 0
 
-# Nor dark now with somebody back at it.
+# Nor is any dark, or silent, now with somebody back at it.
 [measure.desk_dark_with_someone_back]
 max = 0
