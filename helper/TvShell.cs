@@ -389,6 +389,43 @@ static class DeskArea {
     }
 }
 
+// Windows has one cursor and two seats want it. The pointer a controller moves in the game's menus
+// is that cursor, which the game places itself: kept on the desk (DeskArea.Clip), it slid along the
+// second Dell's edge with the stick while the TV showed none (2026-12-16). Left to the game whenever
+// the game has focus, it was trapped on the TV, out of the desk mouse's reach (2026-12-11). So the
+// controller has it while the mouse is still, and a hand on the mouse takes it back at once.
+static class GameCursor {
+    // Seconds the mouse must be still before a controller press may take the cursor from the desk.
+    public const double MouseStill = 5;
+
+    // Pure: whether the game has the cursor. `gameHasTv`: the game is on the TV and has focus.
+    public static bool Lend(bool gameHasTv, double sinceMouse, double sincePad) {
+        return gameHasTv && sinceMouse >= MouseStill && sincePad < sinceMouse;
+    }
+
+    // Raw mouse input to `target` while it is in the background, or no more of it. Raw input is
+    // what tells a hand on the mouse from the game placing the cursor, which sends none. Only
+    // while the game is played on the TV: a mouse reports up to a thousand times a second.
+    public static bool Listen(IntPtr target, bool on) {
+        var dev = new[] { new N.RAWINPUTDEVICE { UsagePage = 1, Usage = 2,
+            Flags = on ? 0x100u /*RIDEV_INPUTSINK*/ : 1u /*RIDEV_REMOVE*/, Target = on ? target : IntPtr.Zero } };
+        return N.RegisterRawInputDevices(dev, 1, (uint)Marshal.SizeOf(typeof(N.RAWINPUTDEVICE)));
+    }
+
+    // `TvShell.exe game-cursor lend <game has the TV 0|1> <s since mouse> <s since controller>`:
+    // exits 1 when the game has the cursor, 0 when the desk does.
+    // `TvShell.exe game-cursor listen`: exits 0 when Windows accepts Listen on and then off.
+    // Both exit 254 on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length == 2 && args[1] == "listen") {
+            using (var f = new Form()) return Listen(f.Handle, true) && Listen(f.Handle, false) ? 0 : 1;
+        }
+        int mouse, pad;
+        if (args.Length != 5 || args[1] != "lend" || !int.TryParse(args[3], out mouse) || !int.TryParse(args[4], out pad)) return 254;
+        return Lend(args[2] == "1", mouse, pad) ? 1 : 0;
+    }
+}
+
 // The TV's resolution, when tv.cfg says one (`mode=1280x768`). Windows keeps one layout per set
 // of monitors, and a new set starts from a mode Windows picks: on 2026-12-10 a second desk
 // monitor made a new set, and the plasma came up at 1024x768, which it shows with the right side
@@ -3346,6 +3383,9 @@ static class N {
     }
     [DllImport("user32.dll")] public static extern bool ClipCursor(ref RECT r);
     [DllImport("user32.dll")] public static extern bool GetClipCursor(out RECT r);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO c);
+    [StructLayout(LayoutKind.Sequential)] public struct CURSORINFO { public int Size, Flags; public IntPtr Cursor; public POINT At; }
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
@@ -3627,6 +3667,7 @@ static class Program {
         Game.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "game.cfg"));
         if (mode == "pick-tv") return TvDisplay.Cli(args);
         if (mode == "desk-area") return DeskArea.Cli(args);
+        if (mode == "game-cursor") return GameCursor.Cli(args);
         if (mode == "plan-primary") return DeskPrimary.PlanCli(args);
         if (mode == "patch-addons") return Helper.PatchAddonsCli(args);
         if (mode == "blank-steam") return BlankSteam.Cli(args);
@@ -4776,22 +4817,60 @@ class Helper : Form {
     }
 
     // Confine the cursor to the desk displays (DeskArea.Clip). A focused game clips the cursor to
-    // its own window, so re-apply whenever the clip rectangle is not the desk's.
+    // its own window, so re-apply whenever the clip rectangle is not the one wanted.
     IntPtr gameHwnd = IntPtr.Zero;   // refreshed every second by Tick
+    // The one exception is the controller playing the game on the TV, while the mouse is still
+    // (GameCursor): then the cursor is confined to the TV instead.
+    DateTime lastMouse = DateTime.MinValue;      // a hand on the mouse (WndProc), heard only while mouseHeard
+    bool mouseHeard = false, mouseFailed = false, cursorLent = false;
+    N.POINT deskCursor; bool deskCursorKnown = false;   // where the desk left the cursor
+    string cursorTraced = "";
     void KeepMouseOnDesk() {
-        if (!lockMouse) return;
-        // No exception for the game. It used to keep the mouse while it was on the TV and focused,
-        // and clipped the cursor to its own window there: on 2026-12-11 the owner could not reach
-        // either Dell with the mouse. The mouse is the desk's, wherever the game is
-        // (tests/test_mouse_on_desk.py holds this method to it).
+        bool gameHasTv = lockMouse && gameScreen == "tv" && gameHwnd != IntPtr.Zero && !tvBounds.IsEmpty
+            && N.GetForegroundWindow() == gameHwnd;
+        if (gameHasTv != mouseHeard && !mouseFailed) {
+            if (GameCursor.Listen(Handle, gameHasTv)) mouseHeard = gameHasTv;
+            else { mouseFailed = true; Cfg.Error("raw mouse input registration failed (error " + Marshal.GetLastWin32Error() + "): the controller's cursor stays off the TV"); }
+        }
+        if (!lockMouse) { cursorLent = false; return; }
         var d = DeskArea.Bounds();
         if (d.IsEmpty) d = Desk().Bounds;
+        // Never lent unless the mouse can be heard to take it back.
+        bool heard = mouseHeard && !mouseFailed;
+        double sinceMouse = (DateTime.Now - lastMouse).TotalSeconds, sincePad = (DateTime.Now - DeskBlank.LastPad).TotalSeconds;
+        bool lend = heard && GameCursor.Lend(gameHasTv, sinceMouse, sincePad);
+        var ci = new N.CURSORINFO { Size = Marshal.SizeOf(typeof(N.CURSORINFO)) };
+        if (!cursorLent && N.GetCursorInfo(ref ci) && d.Contains(ci.At.X, ci.At.Y)) { deskCursor = ci.At; deskCursorKnown = true; }
+        var want = lend ? tvBounds : d;
         N.RECT cur; N.GetClipCursor(out cur);
-        if (cur.L == d.Left && cur.T == d.Top && cur.R == d.Right && cur.B == d.Bottom) return;
-        var r = new N.RECT { L = d.Left, T = d.Top, R = d.Right, B = d.Bottom };
-        N.ClipCursor(ref r);
-        reclips++;
-        if ((DateTime.Now - reclipLogged).TotalMinutes >= 10) { Cfg.Log("mouse re-confined " + reclips + "x in last period"); reclips = 0; reclipLogged = DateTime.Now; }
+        if (cur.L != want.Left || cur.T != want.Top || cur.R != want.Right || cur.B != want.Bottom) {
+            var r = new N.RECT { L = want.Left, T = want.Top, R = want.Right, B = want.Bottom };
+            N.ClipCursor(ref r);
+            if (!lend) reclips++;
+            if ((DateTime.Now - reclipLogged).TotalMinutes >= 10) { Cfg.Log("mouse re-confined " + reclips + "x in last period"); reclips = 0; reclipLogged = DateTime.Now; }
+        }
+        if (lend != cursorLent) {
+            cursorLent = lend;
+            // Clipping alone leaves the cursor on the nearest edge.
+            if (lend) { N.SetCursorPos(want.X + want.Width / 2, want.Y + want.Height / 2); Trace.Write("cursor", "lent to the game"); }
+            else {
+                if (deskCursorKnown && d.Contains(deskCursor.X, deskCursor.Y)) N.SetCursorPos(deskCursor.X, deskCursor.Y);
+                N.GetCursorInfo(ref ci);
+                var where = (tvBounds.Contains(ci.At.X, ci.At.Y) ? "still on the TV" : "back on the desk") + " at " + ci.At.X + "," + ci.At.Y;
+                if (sinceMouse >= 1) Trace.Write("cursor", "taken from the game: " + where);
+                else if (tvBounds.Contains(ci.At.X, ci.At.Y)) Trace.Write("cursor", "mouse used: still on the TV at " + ci.At.X + "," + ci.At.Y);
+                else Trace.Write("cursor", "mouse used: back on the desk at " + ci.At.X + "," + ci.At.Y);
+            }
+        }
+        // What the controller's player sees, read back from Windows (checks/pad_cursor.py).
+        bool padPlays = gameHasTv && sincePad < GameCursor.MouseStill && sinceMouse >= GameCursor.MouseStill;
+        string seen = "";
+        if (padPlays && N.GetCursorInfo(ref ci))
+            seen = (ci.Flags & 1) == 0 ? "hidden" : tvBounds.Contains(ci.At.X, ci.At.Y) ? "shown on the TV" : "shown off the TV";
+        if (seen != cursorTraced) {
+            cursorTraced = seen;
+            if (seen != "") Trace.Write("cursor", seen + " at " + ci.At.X + "," + ci.At.Y);
+        }
     }
 
     // The TV and the desk are separate seats: the controller drives the TV, the keyboard and
@@ -5058,7 +5137,12 @@ class Helper : Form {
                     IntPtr buf = Marshal.AllocHGlobal((int)size);
                     try {
                         Stall.Enter("the controller's input: reading " + size + " bytes from Windows");
-                        if (N.GetRawInputData(m.LParam, 0x10000003, buf, ref size, hdr) == size && Marshal.ReadInt32(buf) == 2 /*RIM_TYPEHID*/) {
+                        bool read = N.GetRawInputData(m.LParam, 0x10000003, buf, ref size, hdr) == size;
+                        // A hand on the mouse: no device means a program sent it (Steam Input, say).
+                        if (read && Marshal.ReadInt32(buf) == 0 /*RIM_TYPEMOUSE*/ && Marshal.ReadIntPtr(buf, 8) != IntPtr.Zero) {
+                            lastMouse = DateTime.Now; if (cursorLent) KeepMouseOnDesk();
+                        }
+                        if (read && Marshal.ReadInt32(buf) == 2 /*RIM_TYPEHID*/) {
                             int each = Marshal.ReadInt32(buf, (int)hdr), count = Marshal.ReadInt32(buf, (int)hdr + 4);
                             for (int i = 0; i < count && each > 0; i++) {
                                 var rep = new byte[each];

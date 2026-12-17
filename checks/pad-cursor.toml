@@ -1,0 +1,32 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# The pointer the controller moves in the game's menus is Windows' own cursor. The helper's
+# trace records where Windows says that cursor is, and whether it is shown, while the owner
+# plays the game on the TV with the controller and nobody touches the mouse.
+
+request = "Playing the game, the cursor remains hidden: the cursor the controller moves to navigate the menus, not the mouse cursor."
+symptom = "In the game's menus on the TV no cursor showed; it was stuck on the left side of the second Dell and moved along that monitor's edge with the controller's left stick (2026-12-16)."
+asked = "2026-12-16"
+# The PC with the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner opening one of the game's menus with the controller brings the cursor up.
+case = "cursor_shown_on_tv"
+
+run = [
+  '"{python}" "{checkout}\checks\pad_cursor.py" report "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe"',
+]
+
+# The controller's cursor came up on the TV.
+[measure.cursor_shown_on_tv]
+min = 1
+
+# It never came up on a desk monitor instead.
+[measure.cursor_shown_off_tv]
+max = 0
+
+# The other half, asked on 2026-12-11: moving the mouse brings the cursor back to the desk,
+# never leaving it trapped in the game on the TV.
+[measure.mouse_left_on_tv]
+max = 0
