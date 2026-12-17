@@ -1785,16 +1785,57 @@ static class DeskBlank {
     // False, and nothing started, for Leave or while an earlier Step is still running.
     // Never on the helper's thread: DDC/CI blocks while a monitor wakes from standby, and on
     // 2026-12-13 a wake held the tick 19.7 s, so a focus change reached the helper 11 s late.
-    public static bool Begin(Act act, int stage, Func<bool, int, int> power, Action<int> done) {
+    // `after`, when given, is told the stage the desk is left in once `done` has been, still on
+    // the worker: After's reads must not share the DDC bus with the next Step.
+    public static bool Begin(Act act, int stage, Func<bool, int, int> power, Action<int> done, Action<int> after = null) {
         if (act == Act.Leave || Interlocked.CompareExchange(ref stepping, 1, 0) != 0) return false;
         new Thread(() => {
             int left = stage;
             try { left = Step(act, stage, power); }
             catch (Exception ex) { Cfg.Warn("desk monitor DDC/CI failed: " + ex.Message); }
             // `done` before the next Begin may start, so that one plans on the state this left
-            try { done(left); } finally { Interlocked.Exchange(ref stepping, 0); }
+            try {
+                done(left);
+                if (after != null) after(left);
+            }
+            catch (Exception ex) { Cfg.Warn("desk monitors not read back: " + ex.Message); }
+            finally { Interlocked.Exchange(ref stepping, 0); }
         }) { IsBackground = true, Name = "desk-blank" }.Start();
         return true;
+    }
+
+    // Every desk monitor's own power state after a standby of them all, and after the wake from
+    // one, as one log line. Step's lines cannot say it: a standby counts when ANY monitor took the
+    // command, and a wake when every monitor that ANSWERED reads on, so one Dell of the two left
+    // lit, or dark and silent, read as both done (the `desk-tv-only` check, 2026-12-16).
+    // `was` and `left`: the stage before and after the step; any other step is null, nothing read.
+    // Reads `each` until every monitor is where it should be, AfterReads times at most, logs the
+    // last reading (a WARN when one is not) and returns it. A standby's reading ends, with null,
+    // once `moot`: somebody is back or Windows has cut the signal, so it is no result of ours.
+    // A wake is sent `again` before the next read: right after Windows wakes its displays the
+    // second Dell can refuse a command, and Step stops sending as soon as the other one reads on.
+    // A standby is not sent again: media may have started since.
+    public const int AfterReads = 5, AfterPause = 2000;   // reads, and ms before each: a monitor takes a while to change
+    public static string After(int was, int left, Func<KeyValuePair<string, int>[]> each, Action again, Func<bool> moot, int pause) {
+        bool wake = was == StageAll && left == StageNone;
+        if (!wake && (was == StageAll || left != StageAll)) return null;
+        for (int read = 1; ; read++) {
+            Thread.Sleep(pause);
+            if (!wake && moot()) return null;
+            var now = each();
+            bool settled = now.Length > 0 && now.All(m => wake ? m.Value == PowerOn : m.Value > PowerOn);
+            if (settled || read == AfterReads) {
+                var said = "desk monitors after the " + (wake ? "wake" : "standby") + ": " + EachText(now);
+                if (settled) Cfg.Log(said); else Cfg.Warn(said);
+                return said;
+            }
+            if (wake) again();
+        }
+    }
+
+    // `DISPLAY1=4,DISPLAY5=-1`: each monitor with its VCP 0xD6, -1 for no answer; `-` for no monitor.
+    static string EachText(KeyValuePair<string, int>[] each) {
+        return each.Length == 0 ? "-" : string.Join(",", each.Select(m => m.Key + "=" + m.Value));
     }
 
     // `TvShell.exe desk-blank plan <idle s> <timeout s> <stage 0-2> <display on> <game on desk> <media on desk> <has early>`
@@ -1810,9 +1851,13 @@ static class DeskBlank {
     //     reply taking <delay ms>; prints `started= returned_ms= second=` (a second Begin at once),
     //     then `third=` (one after the first is done); exits as step does, 253 if it never finished.
     // `TvShell.exe desk-blank combine <set|read> <reply>...`: exits with Combine's answer, 255 for -1.
+    // `TvShell.exe desk-blank after <stage was> <stage left> <reading>...`: After against scripted
+    //     readings, one per read, the last repeating: each monitor's state, comma-separated, or
+    //     `moot`; prints `sent=<wakes sent again> said=<After's line|->`, exits 0.
     // `TvShell.exe desk-blank read`: the live inputs, read-only; prints
-    //     `power=<n> timeout=<s> idle=<s> media=<process playing on the desk|->`, exits 0 when the
-    //     desk monitor answered DDC/CI, 255 when it did not (checks/desk_media.py reads it).
+    //     `power=<n> timeout=<s> idle=<s> media=<process playing on the desk|-> ... each=<EachText>`,
+    //     exits 0 when a desk monitor answered DDC/CI, 255 when none did (checks/desk_media.py and
+    //     checks/desk_tv_only.py read it).
     // All exit 254 on bad arguments.
     public static int Cli(string[] args) {
         if (args.Length == 9 && args[1] == "plan") {
@@ -1878,13 +1923,27 @@ static class DeskBlank {
             int r = Combine(args[2] == "set", replies);
             return r < 0 ? 255 : r;
         }
+        if (args.Length >= 5 && args[1] == "after") {
+            int was, left; KeyValuePair<string, int>[][] script;
+            if (!ParseStage(args[2], out was) || !ParseStage(args[3], out left)) return 254;
+            try {
+                script = args.Skip(4).Select(a => a == "moot" ? null : a.Split(',').Select((v, i) => new KeyValuePair<string, int>("DISPLAY" + (i + 1), int.Parse(v))).ToArray()).ToArray();
+            } catch (Exception) { return 254; }
+            int at = 0, sent = 0;
+            var said = After(was, left, () => script[Math.Min(at++, script.Length - 1)], () => sent++,
+                () => script[Math.Min(at, script.Length - 1)] == null, 0);
+            Console.WriteLine("sent=" + sent + " said=" + (said ?? "-"));
+            return 0;
+        }
         if (args.Length == 2 && args[1] == "read") {
             TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));   // which displays are the desk
-            int state = Power(false, -1);
+            var each = PowerEach();
+            int state = Combine(false, each.Select(m => m.Value).ToArray());
             var media = MediaNow();
             Console.WriteLine("power=" + state + " timeout=" + TimeoutSeconds() + " idle=" + Math.Round(IdleSeconds())
                 + " media=" + (media == null ? "-" : media.Replace(' ', '_'))
-                + " desk=" + DeskArea.Screens().Length + " early=" + EarlyScreens().Length + " has_early=" + (HasEarly() ? 1 : 0));
+                + " desk=" + DeskArea.Screens().Length + " early=" + EarlyScreens().Length + " has_early=" + (HasEarly() ? 1 : 0)
+                + " each=" + EachText(each));
             return state < 0 ? 255 : 0;
         }
         return 254;
@@ -1919,11 +1978,17 @@ static class DeskBlank {
     // but the primary): value -1 reads it, any other sets it. The replies are folded into one by
     // Combine.
     public static int Power(bool early, int value) {
-        var replies = (early ? EarlyScreens() : DeskArea.Screens()).Select(s => {
-            var c = new N.POINT { X = s.Bounds.X + s.Bounds.Width / 2, Y = s.Bounds.Y + s.Bounds.Height / 2 };
-            return OnePower(MonitorFromPoint(c, 0 /*MONITOR_DEFAULTTONULL*/), value);
-        }).ToArray();
-        return Combine(value >= 0, replies);
+        return Combine(value >= 0, (early ? EarlyScreens() : DeskArea.Screens()).Select(s => ScreenPower(s, value)).ToArray());
+    }
+
+    static int ScreenPower(Screen s, int value) {
+        var c = new N.POINT { X = s.Bounds.X + s.Bounds.Width / 2, Y = s.Bounds.Y + s.Bounds.Height / 2 };
+        return OnePower(MonitorFromPoint(c, 0 /*MONITOR_DEFAULTTONULL*/), value);
+    }
+
+    // Every desk monitor by its display name, with its own VCP 0xD6 (-1 for no answer). Read-only.
+    public static KeyValuePair<string, int>[] PowerEach() {
+        return DeskArea.Screens().Select(s => new KeyValuePair<string, int>(s.DeviceName.Substring(s.DeviceName.LastIndexOf('\\') + 1), ScreenPower(s, -1))).ToArray();
     }
 
     // Pure: one answer from each desk monitor's. A set (1 done, -1 refused) is done when any monitor
@@ -5617,7 +5682,9 @@ class Helper : Form {
                 }
                 var act = DeskBlank.Plan(idle, timeout, stage, on, gameOnDesk, media != null, hasEarly);
                 // on a worker: a monitor waking from standby holds DDC/CI for seconds (DeskBlank.Begin)
-                DeskBlank.Begin(act, stage, DeskBlank.Power, s => DeskBlank.Stage = s);
+                DeskBlank.Begin(act, stage, DeskBlank.Power, s => DeskBlank.Stage = s, s =>
+                    DeskBlank.After(stage, s, DeskBlank.PowerEach, () => DeskBlank.Power(false, DeskBlank.PowerOn),
+                        () => !DeskBlank.DisplayOn || DeskBlank.IdleSeconds() < 60, DeskBlank.AfterPause));
             } else DeskVideo.HoldDisplays(false);
         } catch (Exception ex) { Fault("desk blank", ex); }
 

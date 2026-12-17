@@ -38,6 +38,10 @@ COVERS = (
     "DeskBlank.IsOn",
     "DeskBlank.Step",
     "DeskBlank.Begin",
+    "DeskBlank.After",
+    "DeskBlank.EachText",
+    "DeskBlank.PowerEach",
+    "DeskBlank.ScreenPower",
     "DeskBlank.Cli",
     "DeskBlank.Power",
     "DeskBlank.OnePower",
@@ -310,6 +314,38 @@ def test_step_bad_arguments(exe, args):
     assert run(exe, *args).returncode == BAD
 
 
+# Regression, 2026-12-16: "desk monitor to standby" was logged when ANY monitor took the command
+# and "back on" when every one that ANSWERED read on, so one Dell of the two left lit, or dark and
+# silent, was in no log line. After reads each one, and sends the wake again to a straggler.
+@pytest.mark.parametrize(
+    ("was", "left", "readings", "sent", "said"),
+    [
+        (NONE, ALL, ["4,4"], 0, "standby: DISPLAY1=4,DISPLAY2=4"),
+        (EARLY, ALL, ["1,4", "4,4"], 0, "standby: DISPLAY1=4,DISPLAY2=4"),  # one takes longer
+        (EARLY, ALL, ["4,1"], 0, "standby: DISPLAY1=4,DISPLAY2=1"),  # one stayed lit
+        (NONE, ALL, ["4,-1"], 0, "standby: DISPLAY1=4,DISPLAY2=-1"),  # silent is no proof
+        (NONE, ALL, ["4,1", "moot"], 0, None),  # somebody came back meanwhile
+        (ALL, NONE, ["1,1"], 0, "wake: DISPLAY1=1,DISPLAY2=1"),
+        (ALL, NONE, ["1,-1", "1,4", "1,1"], 2, "wake: DISPLAY1=1,DISPLAY2=1"),
+        (ALL, NONE, ["1,-1"], 4, "wake: DISPLAY1=1,DISPLAY2=-1"),  # silent to the end
+        # nothing to read: a refused standby, an unconfirmed wake, the second Dell alone
+        (NONE, NONE, ["1,1"], 0, None),
+        (ALL, ALL, ["1,1"], 0, None),
+        (NONE, EARLY, ["1,4"], 0, None),
+        (EARLY, NONE, ["1,1"], 0, None),
+    ],
+)
+def test_each_monitor_is_read_back_after_a_standby_and_a_wake(exe, was, left, readings, sent, said):
+    done = run(exe, "after", str(was), str(left), *readings)
+    line = f"desk monitors after the {said}" if said else "-"
+    assert (done.returncode, done.stdout.strip()) == (0, f"sent={sent} said={line}")
+
+
+@pytest.mark.parametrize("args", [("after", "3", "0", "1"), ("after", "0", "2", "x"), ("after",)])
+def test_after_bad_arguments(exe, args):
+    assert run(exe, *args).returncode == BAD
+
+
 # Every desk monitor is switched, not only the primary one (a second desk monitor stayed lit).
 # A set: 1 done, -1 refused. A read: the monitor's power mode, -1 no answer. 255 is -1.
 @pytest.mark.parametrize(
@@ -344,10 +380,12 @@ def test_read_reports_the_live_inputs(exe):
     assert done.returncode in (0, 255), done.stdout + done.stderr
     found = re.fullmatch(
         r"power=(-?\d+) timeout=(\d+) idle=(\d+) media=\S+"
-        r" desk=(\d+) early=(\d+) has_early=([01])",
+        r" desk=(\d+) early=(\d+) has_early=([01]) each=(\S+)",
         done.stdout.strip(),
     )
     assert found, done.stdout
+    each = re.findall(r"DISPLAY\d+=-?\d+", found.group(7))
+    assert len(each) == int(found.group(4)), done.stdout  # every desk monitor, answering or not
     assert (done.returncode == 0) == (1 <= int(found.group(1)) <= 5)
     # The monitors that go ahead of Windows are the desk's, less the primary when it is one.
     desk, early = int(found.group(4)), int(found.group(5))
