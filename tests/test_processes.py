@@ -4,6 +4,8 @@
 ``tests/test_deploy.py``, through the names ``deploy`` re-exports.
 """
 
+import datetime as dt
+
 from tvshell import deploy, processes
 
 
@@ -29,3 +31,21 @@ def test_running_helpers_lists_only_the_helpers(monkeypatch):
 def test_running_helpers_with_nothing_running(monkeypatch):
     monkeypatch.setattr(processes, "running_tvshell", list)
     assert processes.running_helpers() == []
+
+
+def test_earliest_stamp_is_the_first_shell_started():
+    text = "2026-12-21 11:05:00\r\n2026-12-21 10:59:48\r\n\r\n"
+    assert processes.earliest_stamp(text) == dt.datetime(2026, 12, 21, 10, 59, 48)
+
+
+def test_earliest_stamp_with_no_shell_or_unreadable_output():
+    assert processes.earliest_stamp("") is None
+    assert processes.earliest_stamp("Get-CimInstance : access denied") is None
+
+
+def test_signed_in_at_reads_the_shell_start(monkeypatch):
+    class Done:
+        stdout = "2026-12-21 10:59:48\n"
+
+    monkeypatch.setattr(processes.subprocess, "run", lambda *a, **k: Done())
+    assert processes.signed_in_at() == dt.datetime(2026, 12, 21, 10, 59, 48)

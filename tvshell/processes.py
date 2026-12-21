@@ -7,6 +7,7 @@ helper, and the health checks ask whether one is running.
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import subprocess
 
@@ -56,3 +57,31 @@ def running_tvshell() -> list[dict]:
 def running_helpers() -> list[int]:
     """PIDs of the tray helpers running on this PC right now."""
     return helper_pids(running_tvshell())
+
+
+SHELL_STAMP = "%Y-%m-%d %H:%M:%S"
+
+
+def earliest_stamp(text: str) -> _dt.datetime | None:
+    """The earliest `SHELL_STAMP` line in `text`, or None when it has none. Pure."""
+    stamps = []
+    for line in text.splitlines():
+        try:
+            stamps.append(_dt.datetime.strptime(line.strip(), SHELL_STAMP))
+        except ValueError:
+            continue
+    return min(stamps, default=None)
+
+
+def signed_in_at() -> _dt.datetime | None:
+    """When the signed-in person's shell (explorer.exe) started, or None with nobody signed in.
+
+    Windows starts the helper from its `Run` value some time after that, minutes on a
+    busy boot (2026-12-21: 2 min 48 s)."""
+    query = (
+        "Get-CimInstance Win32_Process -Filter \"Name='explorer.exe'\" | "
+        "ForEach-Object { $_.CreationDate.ToString('yyyy-MM-dd HH:mm:ss') }"
+    )
+    cmd = ["powershell", "-NoProfile", "-Command", query]
+    done = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603 - fixed query
+    return earliest_stamp(done.stdout or "")
