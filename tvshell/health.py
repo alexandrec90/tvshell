@@ -24,6 +24,8 @@ What counts as a problem:
 - **focus**: Windows refusing most of the helper's focus changes. A refused focus is a
   controller that talks to the wrong screen, which is what the person sees.
 - **helper-down**: the tray helper is not running, so nothing above is being recorded.
+  Within `STARTUP_GRACE` of sign-in it is a note (`helper-starting`): Windows starts it
+  from its `Run` value minutes after sign-in on a busy boot.
 - **mark**: a problem the person marked on the TV (`marks/<time>/`, Minus and Plus held or
   the tray) that no fixer has resolved yet: no `resolved.txt` in its folder. The fixer
   writes that file, saying what it found and changed, once it has dealt with the mark.
@@ -113,6 +115,10 @@ KODI_LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\.\d+ ")
 SINCE_ENV = "DEVKIT_HEALTH_SINCE"
 # A note, not a kind: the helper never ran on this PC, so there is nothing to check.
 NOT_RUN = "not-run-here"
+# A note: no helper yet, this soon after sign-in. Windows starts the `Run` value late on a
+# busy boot (2 min 48 s on 2026-12-21); past this, no helper is `HELPER_DOWN`.
+HELPER_STARTING = "helper-starting"
+STARTUP_GRACE = _dt.timedelta(minutes=5)
 
 
 @dataclass(frozen=True)
@@ -487,12 +493,30 @@ class Places:
         return self.log_dir / "marks"
 
 
+def helper_down(now: _dt.datetime, signed_in: _dt.datetime | None) -> Finding:
+    """No helper running: a note while Windows may not have started it yet, else a finding. Pure.
+
+    Windows runs the `Run` value a while after sign-in: on 2026-12-21 the check ran 1 min
+    52 s after it and the helper started 56 s later, a red for a helper that was starting.
+    With nobody signed in, or past `STARTUP_GRACE`, it is down."""
+    when = now.strftime(STAMP)
+    if signed_in is not None and now - signed_in < STARTUP_GRACE:
+        return Finding(
+            HELPER_STARTING,
+            when,
+            f"no TvShell tray helper yet, {int((now - signed_in).total_seconds())} s after "
+            "sign-in: Windows starts it from its Run value",
+        )
+    return Finding(HELPER_DOWN, when, "the TvShell tray helper is not running", where="helper/tray")
+
+
 def check(
     now: _dt.datetime | None = None,
     places: Places | None = None,
     events: Callable[[_dt.datetime], list[Crash]] = read_crash_events,
     helpers: Callable[[], list[int]] = processes.running_helpers,
     cut: _dt.datetime | None = None,
+    signed_in: Callable[[], _dt.datetime | None] = processes.signed_in_at,
 ) -> Report:
     now = now or _dt.datetime.now().replace(microsecond=0)
     places = places or Places()
@@ -512,14 +536,8 @@ def check(
     if marked:
         findings.append(marked)
     if not helpers():
-        findings.append(
-            Finding(
-                HELPER_DOWN,
-                now.strftime(STAMP),
-                "the TvShell tray helper is not running",
-                where="helper/tray",
-            )
-        )
+        down = helper_down(now, signed_in())
+        (notes if down.kind == HELPER_STARTING else findings).append(down)
     return Report(since.strftime(STAMP), now.strftime(STAMP), findings, notes)
 
 

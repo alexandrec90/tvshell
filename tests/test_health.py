@@ -232,7 +232,13 @@ def test_window_start_cuts_at_the_installed_build(tmp_path):
 
 
 def make_check(
-    tmp_path, log: str = "", crashes=(), helpers=(1,), kodi_log: str = "", kodi_old: str = ""
+    tmp_path,
+    log: str = "",
+    crashes=(),
+    helpers=(1,),
+    kodi_log: str = "",
+    kodi_old: str = "",
+    signed_in=None,
 ):
     log_dir, kodi_dir = tmp_path / "TvShell", tmp_path / "Kodi"
     log_dir.mkdir()
@@ -245,7 +251,36 @@ def make_check(
         places=health.Places(log_dir, kodi_dir, tmp_path / "none.exe"),
         events=lambda since: list(crashes),
         helpers=lambda: list(helpers),
+        signed_in=lambda: signed_in,
     )
+
+
+def test_helper_not_yet_started_after_sign_in_is_a_note(tmp_path):
+    # 2026-12-21: signed in 10:59:48, the check at 11:01:40 found no helper, and Windows
+    # started it from the Run value at 11:02:36. Starting, not down.
+    report = make_check(tmp_path, helpers=(), signed_in=T - dt.timedelta(seconds=112))
+    assert report.findings == []
+    assert [n.kind for n in report.notes] == ["helper-starting"]
+
+
+def test_helper_down_long_after_sign_in_is_a_finding(tmp_path):
+    late = T - health.STARTUP_GRACE - dt.timedelta(seconds=1)
+    report = make_check(tmp_path, helpers=(), signed_in=late)
+    assert [f.kind for f in report.findings] == ["helper-down"]
+    assert report.notes == []
+
+
+def test_helper_down_at_the_grace_edge():
+    edge = health.helper_down(T, T - health.STARTUP_GRACE)
+    assert (edge.kind, edge.id) == ("helper-down", "health::helper-down::helper/tray")
+    early = health.helper_down(T, T - dt.timedelta(seconds=112))
+    assert early.kind == "helper-starting"
+    assert "112 s after sign-in" in early.summary
+
+
+def test_helper_down_with_nobody_signed_in_is_a_finding(tmp_path):
+    report = make_check(tmp_path, helpers=(), signed_in=None)
+    assert [f.kind for f in report.findings] == ["helper-down"]
 
 
 def test_check_healthy(tmp_path):
