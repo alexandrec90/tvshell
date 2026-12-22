@@ -274,6 +274,29 @@ def test_main_installs_even_when_the_helper_tests_fail(monkeypatch, tmp_path, ca
     assert "deploy-tests.log" in out
 
 
+def test_the_line_a_session_waits_for_is_printed_before_the_tests_end(
+    monkeypatch, tmp_path, capsys
+):
+    # A session with a deploy in the background slept 45 s and read the helper's log to
+    # learn that the install was done (devkit ledger 5021a3b7). CLAUDE.md now names the
+    # line to watch the deploy's output for, so it must be that line, and out by then.
+    named = re.search(
+        r"for\s+`([^`]+)`,\s+printed\s+before\s+the\s+tests\s+end",
+        (Path(__file__).parent.parent / "CLAUDE.md").read_text(encoding="utf-8"),
+    )
+    assert named, "CLAUDE.md does not say which line of a deploy to wait for"
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    printed_by_then: list[str] = []
+
+    def tests_passed(_running: str) -> bool:
+        printed_by_then.append(capsys.readouterr().out)
+        return True
+
+    monkeypatch.setattr(deploy, "tests_passed", tests_passed)
+    assert fake.main() == 0
+    assert named[1] in printed_by_then[0]
+
+
 def test_main_runs_the_tests_on_every_deploy():
     # The tests block nothing, so nothing needs a flag to skip them, and none exists:
     # every deploy says what it broke.
