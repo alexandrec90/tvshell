@@ -355,6 +355,13 @@ python scripts/e2e.py                       # the local tier: the desk is primar
 python scripts/e2e.py --ci                  # the CI tier: the helper compiles and its tests pass
 ```
 
+**A deploy installs in seconds and then tests for minutes, in one call.** Run it with
+`run_in_background`, not piped to `tail`, which holds every line back until the end. Then
+end the turn: its notice comes with the tests' verdict and the check that the new helper
+is installed and running, so never `sleep` and read `tvshell.log` for that. To use the new
+helper sooner, `Monitor` the deploy's output file for `installed and restarted`, printed
+before the tests end.
+
 ## Tooling
 
 ### Scripts and the vendored harness
