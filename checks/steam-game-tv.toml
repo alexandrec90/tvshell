@@ -1,0 +1,26 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# The helper's trace names the focused window, its size and the display it is on. Which
+# processes are Steam games is read from Steam's own library folders, not from the helper.
+
+request = "A game started from Steam Big Picture on the plasma TV plays on the Dell monitor. Is there any way to move it to the TV and, ideally, start there next time?"
+symptom = "A Steam game started from Big Picture took the whole primary Dell, while Big Picture stayed on the TV (2026-12-21)."
+asked = "2026-12-21"
+# The PC with the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner starting a Steam game brings this about.
+case = "steam_game_on_tv"
+
+run = [
+  '"{python}" "{checkout}\checks\steam_game_tv.py" "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe"',
+]
+
+# A Steam game's full-size window was on the TV within a minute of first showing.
+[measure.steam_game_on_tv]
+min = 1
+
+# None was still on a desk monitor by then, unless the owner sent it there.
+[measure.steam_game_on_desk]
+max = 0

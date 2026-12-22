@@ -212,6 +212,109 @@ static class Game {
     public static System.Diagnostics.Process[] Running() {
         return Configured ? System.Diagnostics.Process.GetProcessesByName(Process) : new System.Diagnostics.Process[0];
     }
+
+    // The game being played, for the tray helper: the one from game.cfg, else a game Steam
+    // installed. Without the second, a Steam game started from Big Picture stayed on the primary
+    // desk monitor (2026-12-21): nothing moved it, and no press or Big Picture rule knew of it.
+    public static System.Diagnostics.Process[] Playing() {
+        var configured = Running();
+        if (configured.Length > 0) return configured;
+        var steam = SteamGame.Running();
+        return steam == null ? configured : new[] { steam };
+    }
+}
+
+// A running game out of a Steam library, found by its window: one process at a time.
+static class SteamGame {
+    public static Size TvSize = Size.Empty;   // set by every tick; empty (no TV) finds no new game
+    static int pid = 0;
+    static string exe = "";
+
+    // Pure: whether a window of this process is a Steam game's. Its exe is in a Steam library
+    // (DeskBlank.IsGame) and the window has no title bar and is at least the TV's size: a game's
+    // own launcher is there too, in a small or titled window, and stretching that over the TV
+    // would put its Play button out of the mouse's reach.
+    public static bool Takes(string path, bool titled, Size window, Size tv) {
+        return DeskBlank.IsGame(path, "", "") && !titled && !tv.IsEmpty && window.Width >= tv.Width && window.Height >= tv.Height;
+    }
+
+    // Pure: the screen a new game session starts on. A Steam game: the TV, Big Picture being where
+    // Steam is used here. The game from game.cfg: what its launcher wrote (`said`, "" when nothing
+    // recent), else the desk, since it was then started outside Steam.
+    public static string StartScreen(bool steamGame, string said) {
+        return steamGame ? "tv" : said == "" ? "desk" : said;
+    }
+
+    // Once found, a game counts until its process ends, whatever its window does meanwhile: a
+    // window gone for a second is not an exit, which would restart Big Picture over the game.
+    public static System.Diagnostics.Process Running() {
+        if (pid != 0 && PathOf(pid) == exe)
+            try { return System.Diagnostics.Process.GetProcessById(pid); } catch (ArgumentException) { }
+        pid = 0;
+        if (TvSize.IsEmpty) return null;
+        N.EnumWindows((h, l) => {
+            if (!N.IsWindowVisible(h) || N.IsIconic(h)) return true;
+            var size = N.Rect(h).Size;
+            bool titled = (N.GetWindowLong(h, -16) & 0x00C00000 /*WS_CAPTION*/) == 0x00C00000;
+            if (titled || size.Width < TvSize.Width || size.Height < TvSize.Height) return true;   // before the path, which costs more
+            uint owner; N.GetWindowThreadProcessId(h, out owner);
+            var path = PathOf((int)owner);
+            if (!Takes(path, titled, size, TvSize)) return true;
+            pid = (int)owner; exe = path;
+            return false;
+        }, IntPtr.Zero);
+        if (pid == 0) return null;
+        try { return System.Diagnostics.Process.GetProcessById(pid); } catch (ArgumentException) { pid = 0; return null; }
+    }
+    public static bool Is(int process) { return pid != 0 && process == pid; }
+
+    // "" when the process is gone or will not say. An exited process whose handle someone still
+    // holds keeps its path, so its exit is asked too.
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder path, ref int size);
+    static string PathOf(int process) {
+        var h = OpenProcess(0x1000 /*PROCESS_QUERY_LIMITED_INFORMATION*/, false, process);
+        if (h == IntPtr.Zero) return "";
+        try {
+            uint code; var sb = new StringBuilder(1024); int size = sb.Capacity;
+            if (!GetExitCodeProcess(h, out code) || code != 259 /*STILL_ACTIVE*/) return "";
+            return QueryFullProcessImageName(h, 0, sb, ref size) ? sb.ToString() : "";
+        } finally { CloseHandle(h); }
+    }
+
+    // Whether this window has its display to itself (exclusive full screen). Such a game picks its
+    // own display, and one restored and moved from outside quit on the spot (2026-12-21).
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    public static bool Exclusive(IntPtr h) {
+        int state;
+        return N.GetForegroundWindow() == h && SHQueryUserNotificationState(out state) == 0 && state == 3 /*QUNS_RUNNING_D3D_FULL_SCREEN*/;
+    }
+
+    // `TvShell.exe steam-game takes <exe path> <titled 0|1> <window w> <h> <tv w> <h>`: Takes, 1 or 0.
+    // `TvShell.exe steam-game start <steam game 0|1> <said|->`: prints StartScreen, exits 0.
+    // `TvShell.exe steam-game live <titled 0|1>`: opens a window of its own, off every display, and
+    // looks for a game. 0: none found; 1: itself, still found with the window gone; 2: lost then;
+    // 3: the window was taken for exclusive full screen. All exit 254 on bad arguments.
+    public static int Cli(string[] args) {
+        int w, h, tw, th;
+        if (args.Length == 8 && args[1] == "takes" && int.TryParse(args[4], out w) && int.TryParse(args[5], out h)
+            && int.TryParse(args[6], out tw) && int.TryParse(args[7], out th))
+            return Takes(args[2], args[3] == "1", new Size(w, h), new Size(tw, th)) ? 1 : 0;
+        if (args.Length == 4 && args[1] == "start") { Console.WriteLine(StartScreen(args[2] == "1", args[3] == "-" ? "" : args[3])); return 0; }
+        if (args.Length != 3 || args[1] != "live") return 254;
+        int me = System.Diagnostics.Process.GetCurrentProcess().Id;
+        TvSize = new Size(300, 200);
+        var f = new Form { FormBorderStyle = args[2] == "1" ? FormBorderStyle.Sizable : FormBorderStyle.None,
+            StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(-30000, -30000, 320, 240), ShowInTaskbar = false };
+        f.Show(); Application.DoEvents();
+        if (Exclusive(f.Handle)) return 3;
+        // a real Steam game may be running on this PC: only this process is the answer
+        bool found = Game.Playing().Any(p => p.Id == me) && Is(me);
+        f.Close(); Application.DoEvents();
+        return !found ? 0 : Game.Playing().Any(p => p.Id == me) ? 1 : 2;
+    }
 }
 
 // Which display is the TV. tv.cfg beside the exe (`monitor=<EDID code>[,<code>...]`) names it by
@@ -3782,6 +3885,7 @@ static class Program {
         if (mode == "pad-target") return PadFocus.TargetCli(args);
         if (mode == "pad-used-last") return PadFocus.UsedLastCli(args);
         if (mode == "tv-seat") return TvSeat.Cli(args);
+        if (mode == "steam-game") return SteamGame.Cli(args);
         if (mode == "desk-blank") return DeskBlank.Cli(args);
         if (mode == "desk-video") return DeskVideo.Cli(args);
         if (mode == "audio") return Audio.Cli(args);
@@ -4645,7 +4749,7 @@ class Helper : Form {
             DeskBlank.Enabled = !DeskBlank.Enabled; ((ToolStripMenuItem)s).Checked = DeskBlank.Enabled;
             Cfg.Log("desk monitor standby when idle -> " + (DeskBlank.Enabled ? "on" : "off"));
         }) { Checked = true };
-        if (Game.Configured) menu.Items.AddRange(new ToolStripItem[] { miTv, miDesk, new ToolStripSeparator() });
+        menu.Items.AddRange(new ToolStripItem[] { miTv, miDesk, new ToolStripSeparator() });
         menu.Items.AddRange(new ToolStripItem[] { miBp, miMouse, miDeskWin, miDeskOff,
             new ToolStripMenuItem("Open log", null, (s, e) => { try { Process.Start("notepad.exe", Cfg.LogFile); } catch { } }),
             // The same as Minus and Plus held on the controller (Mark); the next tick takes it.
@@ -4657,7 +4761,7 @@ class Helper : Form {
             new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (s, e) => Close()) });
         Icon ico = SystemIcons.Application;
         try { ico = DrawTrayIcon(); } catch { }
-        var tip = Game.Configured ? "TvShell (Ctrl+Alt+T: move the game)" : "TvShell";
+        var tip = "TvShell (Ctrl+Alt+T: move the game)";
         tray = new NotifyIcon { Icon = ico, Text = tip, ContextMenuStrip = menu, Visible = true };
         // The sound switches' one icon (SoundLeveller): either click opens the list, a checkbox
         // per switch set up on this PC, and ticking one leaves the list open. No switch set up,
@@ -5409,11 +5513,11 @@ class Helper : Form {
             }
             if (kind == AppExit.Kind.CrashedCovered) {   // the app's defect, accepted by the owner: a WARN
                 Cfg.Warn(a.Name + " crashed playing video it could not show behind another window (" + how + ")"
-                    + (kept != "" ? "; its log is kept at " + kept : "") + "; the game " + (Game.Running().Length > 0 ? "was" : "was not") + " running");
+                    + (kept != "" ? "; its log is kept at " + kept : "") + "; the game " + (gamePid != -1 ? "was" : "was not") + " running");
                 return;
             }
             Cfg.Error(a.Name + " crashed (" + how + ")" + (kept != "" ? "; its log is kept at " + kept : "")
-                + "; the game " + (Game.Running().Length > 0 ? "was" : "was not") + " running");
+                + "; the game " + (gamePid != -1 ? "was" : "was not") + " running");
         };
         try {
             if (!p.WaitForExit(2000)) {
@@ -5466,7 +5570,7 @@ class Helper : Form {
                 TvAppGone(a);
                 // Not while the game runs: Steam hides Big Picture then, and reopening it would
                 // cover the game. The game's own exit restarts it.
-                if (Game.Running().Length > 0) Cfg.Log(a.Name + " gone -> Big Picture left alone, the game is running");
+                if (Game.Playing().Length > 0) Cfg.Log(a.Name + " gone -> Big Picture left alone, the game is running");
                 else if (TvAppWindow() == IntPtr.Zero) { bpRestart.Schedule(DateTime.Now); Cfg.Log(a.Name + " gone -> restarting Big Picture"); }
             }
             return;
@@ -5569,7 +5673,7 @@ class Helper : Form {
     }
 
     static IntPtr GameWindow() {
-        var pids = new HashSet<uint>(Game.Running().Select(p => (uint)p.Id));
+        var pids = new HashSet<uint>(Game.Playing().Select(p => (uint)p.Id));
         if (pids.Count == 0) return IntPtr.Zero;
         var w = N.WindowsOf(pids.Contains, t => t.Length > 0);
         return w.Count > 0 ? w[0] : IntPtr.Zero;
@@ -5578,6 +5682,14 @@ class Helper : Form {
     void MoveGame(IntPtr h, bool activate) {
         var scr = gameScreen == "tv" ? Tv() : Desk();
         if (scr == null) return;
+        // A Steam game in exclusive full screen stays where it is: moving it can end it (SteamGame).
+        if (SteamGame.Is(gamePid) && N.Rect(h) != scr.Bounds && SteamGame.Exclusive(h)) {
+            if (gameScreen == "tv") {
+                Cfg.Warn("the game is in exclusive full screen on the desk and cannot be moved to the TV: set it to borderless window in its own settings");
+                SetTarget("desk", false, "exclusive full screen");
+            }
+            return;
+        }
         if (N.Rect(h) != scr.Bounds && N.Place(h, scr.Bounds, activate)) Cfg.Log("moved game to " + gameScreen + " " + scr.Bounds);
         else if (activate) N.SetForegroundWindow(h);
     }
@@ -5697,7 +5809,8 @@ class Helper : Form {
 
         // --- the game ---
         Stall.Enter("the tick: the game");
-        var procs = Game.Running();
+        SteamGame.TvSize = tvBounds.Size;
+        var procs = Game.Playing();
         if (procs.Length == 0) {
             // Big Picture often comes back black (and with the wrong controller layout) after a
             // game closes, so restart it a few seconds after the game exits - unless Kodi or
@@ -5725,12 +5838,13 @@ class Helper : Form {
                 gamePid = procs[0].Id;
                 // (Comparing to the process start time also keeps the right screen if this
                 // helper is restarted mid-session.)
-                string t = "desk";
+                string said = "";
                 DateTime started = DateTime.Now;
                 try { started = procs[0].StartTime; } catch { }
-                if (fi.Exists && fi.LastWriteTime >= started.AddMinutes(-6)) t = File.ReadAllText(Cfg.ModeFile).Trim();
+                if (fi.Exists && fi.LastWriteTime >= started.AddMinutes(-6)) said = File.ReadAllText(Cfg.ModeFile).Trim();
                 modeFileSeen = fi.Exists ? fi.LastWriteTime : DateTime.MinValue;
-                SetTarget(t, false, "a new game session");
+                bool steamGame = SteamGame.Is(gamePid);
+                SetTarget(SteamGame.StartScreen(steamGame, said), false, steamGame ? "a Steam game started" : "a new game session");
             } else if (fi.Exists && fi.LastWriteTime != modeFileSeen) {
                 // Launched again from Steam/desktop while already running: just move it.
                 modeFileSeen = fi.LastWriteTime;
@@ -5756,13 +5870,13 @@ class Helper : Form {
         if (steamUp != steamSeen) { steamSeen = steamUp; Cfg.Log("Steam " + (steamUp ? "is running" : "is not running")); }
         if ((bp.Count > 0) != bpSeen) {
             bpSeen = bp.Count > 0;
-            Cfg.Log("Big Picture window " + (bpSeen ? "present" : "gone") + (Game.Running().Length > 0 ? " (game running)" : ""));
+            Cfg.Log("Big Picture window " + (bpSeen ? "present" : "gone") + (Game.Playing().Length > 0 ? " (game running)" : ""));
         }
         if (bp.Count > 0) {
             bpMissingSince = DateTime.MinValue;
             foreach (var h in bp)
                 if (N.Rect(h) != tv.Bounds && N.Place(h, tv.Bounds, false)) Cfg.Log("moved Big Picture to TV " + tv.Bounds);
-            bool tvAppRunning = TvAppWindow() != IntPtr.Zero || Game.Running().Length > 0;
+            bool tvAppRunning = TvAppWindow() != IntPtr.Zero || Game.Playing().Length > 0;
             if (tvAppRunning) focusBpUntil = DateTime.MinValue;   // never pull Big Picture over a running game/TV
             // Not while the desk has focus: the keyboard there would follow it to the TV.
             if (focusBpUntil > DateTime.Now && N.GetForegroundWindow() != bp[0] && !FocusIsOnDesk()) {
@@ -5770,7 +5884,7 @@ class Helper : Form {
                 if (N.Focus(bp[0])) Cfg.Log("focused restarted Big Picture");
                 else Cfg.Warn("Windows refused to focus restarted Big Picture (focus stays with " + Describe(N.GetForegroundWindow()) + ")");
             }
-        } else if (TvAppWindow() != IntPtr.Zero || Game.Running().Length > 0) {
+        } else if (TvAppWindow() != IntPtr.Zero || Game.Playing().Length > 0) {
             // Steam hides Big Picture while a game runs - that's not "closed", so don't reopen it
             // (a reopened Big Picture would cover the game with a black screen).
             bpMissingSince = DateTime.MinValue;
