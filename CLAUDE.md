@@ -130,6 +130,13 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   covered, Big Picture restarted) takes focus while the desk has it. Steam switches the
   controller's report format as focus moves, so a press is only ever read against the
   previous report of the same format; across formats, every focus change looked like one.
+- **Any game Steam installed plays on the TV too** (`SteamGame`, `Game.Playing`), with no line
+  in `game.cfg`: one started from Big Picture opened on the primary Dell and stayed there
+  (2026-12-21). It is known by its exe's `steamapps\common` path and a window with no title bar
+  at least the TV's size, so a game's own launcher stays on the desk, in the mouse's reach.
+  Ctrl+Alt+T moves it as it does the configured game. A game in **exclusive** full screen picks
+  its own display, and one restored from outside quit on the spot, so the helper leaves it with
+  a WARN: set such a game to borderless window, at the TV's `mode=`, in its own settings.
 - **One TV app at a time.** A TV app started from its tile closes the other one;
   otherwise the first hides the second and the controller never reaches it.
 - **Steam counts a tile as running while anything it started is alive**, and then its
