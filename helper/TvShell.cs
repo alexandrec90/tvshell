@@ -184,6 +184,186 @@ class BpRestart {
     }
 }
 
+// Windows shutting down, restarting or signing out: Steam is closed first, by its own exit.
+// Left to Windows, Steam's web helper goes first and Steam starts another in the middle of the
+// shutdown: an untitled window the owner had to click through (2026-12-15, -16, -22). Windows
+// closes programs one after another, highest shutdown level first, so the helper takes the
+// highest level a program may have, and its answer to WM_ENDSESSION waits for Steam to be gone.
+//
+// Steam is asked from inside this process. A program started once the session is ending cannot
+// be relied on: Windows fails it with an 0xC0000142 box of its own, and a steam.exe the helper
+// started 4.7 s into the 2026-12-22 shutdown never reached Steam. A second steam.exe only hands
+// its command line to the running one, through the registry value TempAppCmdLine and a named
+// event, and Steam takes one written by the helper just the same (within 70 ms, measured).
+static class SessionEnd {
+    public const int WmQuery = 0x0011, WmEnd = 0x0016;   // WM_QUERYENDSESSION, WM_ENDSESSION
+    const long CloseApp = 1;   // ENDSESSION_CLOSEAPP: an installer closing programs, not a shutdown
+    public enum Act { None = 0, Prepare = 1, CloseSteam = 2, Resume = 3 }
+    // Windows is ending the session: nothing is opened, moved or restarted any more (Helper.Tick).
+    public static bool Ending = false;
+
+    // Steam's own side, replaced by the `session-end` mode's stand-in.
+    static Microsoft.Win32.RegistryHive hive = Microsoft.Win32.RegistryHive.LocalMachine;
+    static string key = @"SOFTWARE\Valve\Steam", wake = @"Global\Valve_SteamIPC_Class";
+    static Func<bool> up = () => Any("steam") || Any("steamwebhelper");
+    // Steam exits in 1 to 11 s here by its own logs. Under a reason string Windows sets no limit
+    // on an ordinary shutdown, and 30 s on "Shut down now".
+    static int maxWaitMs = 20000;
+    // A Steam that has not taken the command by now is not going to.
+    static int maxTakeMs = 3000;
+
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessShutdownParameters(uint level, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessShutdownParameters(out uint level, out uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ShutdownBlockReasonCreate(IntPtr window, string reason);
+    [DllImport("user32.dll")] static extern bool ShutdownBlockReasonDestroy(IntPtr window);
+
+    static bool Any(string name) {
+        var found = Process.GetProcessesByName(name);
+        foreach (var p in found) p.Dispose();
+        return found.Length > 0;
+    }
+
+    // 0x3FF is the first of the levels a program may take; every program starts at 0x280.
+    public static void GoFirst() {
+        if (!SetProcessShutdownParameters(0x3FF, 0)) Cfg.Warn("shutdown order not set (error " + Marshal.GetLastWin32Error() + "): Windows may close Steam before the helper can");
+    }
+
+    public static Act Plan(int msg, bool ending, long flags) {
+        if ((flags & CloseApp) != 0) return Act.None;
+        if (msg == WmQuery) return Act.Prepare;
+        if (msg == WmEnd) return ending ? Act.CloseSteam : Act.Resume;
+        return Act.None;
+    }
+
+    // Called with every message of the helper's window, before Windows' default handling. Steam
+    // is asked at WM_ENDSESSION, not at the question before it: another program can still call
+    // the shutdown off at the question, and Steam would be closed for nothing.
+    public static void On(IntPtr window, int msg, IntPtr w, IntPtr l) {
+        if (msg != WmQuery && msg != WmEnd) return;
+        switch (Plan(msg, w != IntPtr.Zero, l.ToInt64())) {
+            case Act.Prepare:
+                Ending = true;
+                // The words the shutdown screen shows if Steam takes over 5 s; with them Windows
+                // also waits for a program that has no visible window, which it otherwise ends.
+                if (up() && !ShutdownBlockReasonCreate(window, "Closing Steam")) Cfg.Warn("no shutdown reason set (error " + Marshal.GetLastWin32Error() + ")");
+                break;
+            case Act.CloseSteam:
+                Ending = true;
+                CloseSteam();
+                ShutdownBlockReasonDestroy(window);
+                break;
+            case Act.Resume:
+                Ending = false;
+                ShutdownBlockReasonDestroy(window);
+                Cfg.Log("the shutdown was called off");
+                break;
+        }
+    }
+
+    // Never an ERROR: a Steam that will not close is no defect of the helper's, and the
+    // steam-shutdown check counts what the owner sees of it.
+    static void CloseSteam() {
+        if (!up()) { Cfg.Log("Windows is ending the session; Steam is not running"); return; }
+        var clock = Stopwatch.StartNew();
+        try {
+            if (!Ask()) { Cfg.Warn("Windows is ending the session: Steam is running but not listening, left to Windows"); return; }
+            Cfg.Log("Windows is ending the session -> asked Steam to close");
+            while (up()) {
+                if (clock.ElapsedMilliseconds > maxTakeMs && Waiting()) { Cfg.Warn("Steam did not take the request to close, left to Windows"); return; }
+                if (clock.ElapsedMilliseconds > maxWaitMs) { Cfg.Warn("Steam still running " + clock.ElapsedMilliseconds + " ms after it was asked to close, left to Windows"); return; }
+                Thread.Sleep(50);
+            }
+            Cfg.Log("Steam closed in " + clock.ElapsedMilliseconds + " ms");
+        } catch (Exception ex) { Cfg.Warn("could not ask Steam to close: " + ex.Message); }
+        // Left behind, the next Steam to start would read it and close at once.
+        finally { try { Withdraw(); } catch (Exception ex) { Cfg.Warn("the request to Steam could not be withdrawn: " + ex.Message); } }
+    }
+
+    // Both registry views, as steam.exe itself writes them.
+    static readonly Microsoft.Win32.RegistryView[] views = { Microsoft.Win32.RegistryView.Registry64, Microsoft.Win32.RegistryView.Registry32 };
+    const string Command = "TempAppCmdLine";
+
+    static bool Ask() {
+        EventWaitHandle steam;
+        if (!EventWaitHandle.TryOpenExisting(wake, System.Security.AccessControl.EventWaitHandleRights.Modify, out steam)) return false;
+        using (steam) {
+            var exe = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamExe", null) as string ?? "steam.exe";
+            foreach (var v in views)
+                using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, v)) using (var k = b.OpenSubKey(key, true))
+                    if (k != null) k.SetValue(Command, "\"" + exe.Replace('/', '\\') + "\" -shutdown");
+            steam.Set();
+        }
+        return true;
+    }
+
+    // Whether the command is still there: Steam deletes it as it takes it.
+    static bool Waiting() {
+        foreach (var v in views)
+            using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, v)) using (var k = b.OpenSubKey(key))
+                if (k != null && k.GetValue(Command) != null) return true;
+        return false;
+    }
+
+    // Only the helper's own request: another program's command line is not ours to drop.
+    static void Withdraw() {
+        foreach (var v in views)
+            using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, v)) using (var k = b.OpenSubKey(key, true)) {
+                var left = k == null ? null : k.GetValue(Command) as string;
+                if (left != null && left.EndsWith(" -shutdown", StringComparison.Ordinal)) k.DeleteValue(Command, false);
+            }
+    }
+
+    // A window that handles the two messages as the helper's does.
+    sealed class Window : Form {
+        protected override void WndProc(ref Message m) { On(Handle, m.Msg, m.WParam, m.LParam); base.WndProc(ref m); }
+    }
+
+    // `TvShell.exe session-end <closes|stuck|deaf|absent> <event>...`: sends a window the events
+    // in order (query, end, cancel, closeapp-query, closeapp-end) with a stand-in for Steam that
+    // closes when told, takes the command and stays, never takes it, or is not running. Prints
+    // the shutdown level, then per event `<event>:<reply>:<ending>:<steam up>`, then the command
+    // Steam took and what is left of it. Exits 254 on bad arguments.
+    public static int Cli(string[] args) {
+        var kinds = new[] { "closes", "stuck", "deaf", "absent" };
+        if (args.Length < 3 || !kinds.Contains(args[1])) return 254;
+        string id = Guid.NewGuid().ToString("N"), took = "";
+        bool running = args[1] != "absent";
+        hive = Microsoft.Win32.RegistryHive.CurrentUser; key = @"Software\TvShellTest-" + id; wake = @"Local\TvShellTest-" + id;
+        up = () => running; maxWaitMs = 1500; maxTakeMs = 500;
+        GoFirst();
+        uint level, flags; GetProcessShutdownParameters(out level, out flags);
+        var said = new List<string> { "level:0x" + level.ToString("X") };
+        try {
+            foreach (var v in views) using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, v)) b.CreateSubKey(key).Dispose();
+            using (var steam = new EventWaitHandle(false, EventResetMode.AutoReset, wake)) {
+                if (args[1] == "closes" || args[1] == "stuck")
+                    new Thread(() => {
+                        steam.WaitOne();
+                        foreach (var v in views)
+                            using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, v)) using (var k = b.OpenSubKey(key, true)) {
+                                took = k.GetValue(Command) as string ?? took; k.DeleteValue(Command, false);
+                            }
+                        Thread.Sleep(200);
+                        if (args[1] == "closes") running = false;
+                    }) { IsBackground = true }.Start();
+                var window = new Window();
+                var h = window.Handle;
+                foreach (var e in args.Skip(2)) {
+                    bool query = e.EndsWith("query", StringComparison.Ordinal);
+                    if (!new[] { "query", "end", "cancel", "closeapp-query", "closeapp-end" }.Contains(e)) return 254;
+                    var reply = SendMessage(h, query ? WmQuery : WmEnd, new IntPtr(query || e == "cancel" ? 0 : 1), new IntPtr(e.StartsWith("closeapp", StringComparison.Ordinal) ? CloseApp : 0));
+                    said.Add(e + ":" + reply.ToInt64() + ":" + (Ending ? "ending" : "running") + ":" + (running ? "up" : "gone"));
+                }
+                said.Add("took:" + (took.EndsWith("\" -shutdown", StringComparison.Ordinal) ? "shutdown" : took));
+                said.Add("left:" + (Waiting() ? "yes" : "no"));
+            }
+        } finally { using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, views[0])) b.DeleteSubKeyTree(key, false); }
+        Console.WriteLine(string.Join(" ", said));
+        return 0;
+    }
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+}
+
 // The optional game, from game.cfg beside the exe (key=value lines). Absent file or missing
 // `process` means no game: the game menu, hotkey and window handling stay inert.
 static class Game {
@@ -3874,6 +4054,7 @@ static class Program {
         if (mode == "uncovered") return Uncovered.Cli(args);
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "bp-restart") return BpRestart.Cli(args);
+        if (mode == "session-end") return SessionEnd.Cli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
         if (mode == "kodi-restart") return KodiLauncher.RestartCli(args);
         if (mode == "kodi-resume") return KodiLauncher.ResumeCli(args);
@@ -3927,6 +4108,7 @@ static class Program {
             if (!created) { Cfg.Log("helper already running, this one exits"); return 0; }
             OwnPriority.Ensure();
             WorkingSetFloor.Ensure();
+            SessionEnd.GoFirst();
             Application.EnableVisualStyles();
             // An exception on the UI thread is logged and the helper keeps running.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -5306,6 +5488,7 @@ class Helper : Form {
     protected override void WndProc(ref Message m) {
         var was = Stall.Enter(m.Msg == 0x00FF ? "the controller's input" : m.Msg == 0x312 ? "Ctrl+Alt+T" : "window message 0x" + m.Msg.ToString("X"));
         try {
+        SessionEnd.On(Handle, m.Msg, m.WParam, m.LParam);   // Steam closed before Windows gets to it
         if (m.Msg == 0x312 && m.WParam.ToInt32() == HOTKEY) SetTarget(gameScreen == "tv" ? "desk" : "tv", true, "Ctrl+Alt+T");
         // WM_POWERBROADCAST / PBT_POWERSETTINGCHANGE: POWERBROADCAST_SETTING is the setting's GUID
         // (16 bytes), the data length, then the data - here the display state (DeskBlank.IsOn).
@@ -5357,7 +5540,7 @@ class Helper : Form {
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplays;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
         Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
-        Cfg.Log("helper closing (Exit from the tray menu)");
+        Cfg.Log("helper closing (" + (e.CloseReason == CloseReason.WindowsShutDown ? "Windows is ending the session" : "Exit from the tray menu") + ")");
         Trace.Flush(2000);
         if (DeskBlank.Stage != DeskBlank.StageNone) { DeskBlank.Power(DeskBlank.Stage == DeskBlank.StageEarly, DeskBlank.PowerOn); DeskBlank.Stage = DeskBlank.StageNone; }   // never leave the desk dark behind us
         var all = new N.RECT { L = -32000, T = -32000, R = 32000, B = 32000 }; N.ClipCursor(ref all);
@@ -5713,6 +5896,8 @@ class Helper : Form {
     }
 
     void Tick() {
+        // On 2026-12-22 a tick opened Big Picture 4.7 s into the shutdown.
+        if (SessionEnd.Ending) return;
         // Each part names itself for the watchdog (Stall); the timer's handler puts its step back.
         Stall.Enter("the tick: the trace");
         // --- the trace (Trace) --- what the TV shows, each time it changes, with a screenshot
