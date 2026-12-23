@@ -1,0 +1,38 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request, run by a checker that never saw the fix, and measured
+# again on every half-hourly health run once it passes.
+#
+# Windows names every program still running 5 s into a shutdown in the System log
+# (winsrvext 100). At 2026-12-22 00:20:47 that was Steam's steamwebhelper.exe, and at every
+# shutdown since 2026-12-15 Steam's own log shows it starting a new web helper after Windows
+# had closed the first ("Restart webhelper process"). Its window has no title: the nameless
+# entry. This counts the owner's own shutdowns and restarts with Steam running, and those
+# where either happened. The System log here keeps only hours, so each run saves what it finds
+# in shutdown-events.json, and the count comes from there.
+#
+# `delayed_by` names every program Windows listed, for the checker to read; TvShell.exe in it
+# is the helper waiting for Steam under the label "Closing Steam", and is not a fault.
+
+request = "Shutting down or restarting the PC stops on a nameless program that won't close, and I have to click through it. Please fix it so Steam closes cleanly before Windows starts closing programs."
+symptom = "On shutting down or restarting DESKTOP-ML5F3PJ (2026-12-15 00:09, 2026-12-16 18:19, 2026-12-22 00:20), Windows showed a nameless program that would not close; the System log named steamwebhelper.exe as delaying system shutdown after 5000 ms, and Steam's log shows it restarting its web helper during the shutdown."
+asked = "2026-12-22"
+# The PC with Steam, the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Nothing to judge until the owner next shuts down or restarts this PC with Steam running.
+case = "shutdowns_with_steam"
+
+# Counted from the evening the fix was installed.
+run = [
+  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-22T22:30:00',
+]
+
+[measure.shutdowns_with_steam]
+min = 1
+
+# No shutdown held up by Steam's web helper.
+[measure.webhelper_delays]
+max = 0
+
+# And none in which Steam started a new one.
+[measure.webhelper_restarts]
+max = 0

@@ -277,6 +277,17 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   under a decibel either way and was removed (2026-12-12). Judge any change on the recorded
   Kodi audio.
 
+- **Steam is closed before Windows closes programs** (`SessionEnd`). At a shutdown Windows closed
+  Steam's web helper first and Steam started another mid-shutdown: an untitled window the owner had
+  to click through. Windows closes programs one at a time by shutdown level, so the helper takes the
+  highest (0x3FF) and holds its answer to `WM_ENDSESSION`, up to 20 s, until Steam is gone; the
+  shutdown screen says "Closing Steam". **Start no process once the session is ending**: a
+  `steam.exe` started then never reached Steam, and Windows fails such starts with an 0xC0000142
+  box. So the helper writes `-shutdown` to Steam's `TempAppCmdLine` registry value and sets its
+  event, as a second `steam.exe` does, and removes the value if Steam did not take it, or the next
+  Steam would close as it starts. `Tick` does nothing while the session ends: it opened Big Picture
+  4.7 s into the 2026-12-22 shutdown. `checks/steam-shutdown.toml` counts the owner's shutdowns.
+
 It also re-applies two patches to third-party Kodi add-ons on every start, because an
 add-on update overwrites them (`EnsureAddonPatches`): SlyGuy's bandwidth cap accepting
 decimals, SlyGuy keeping the lowest stream when none is under the cap (unpatched, a cap
