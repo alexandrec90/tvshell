@@ -142,7 +142,7 @@ def measure(
 
 def ask(exe: Path, *args: str) -> str:
     """What a read-only mode of the installed helper prints."""
-    done = subprocess.run(  # noqa: S603 - the installed helper, fixed arguments
+    done = subprocess.run(
         [str(exe), *args], capture_output=True, text=True, check=False, timeout=60
     )
     return done.stdout.strip()
