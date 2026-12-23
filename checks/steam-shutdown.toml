@@ -3,15 +3,18 @@
 # again on every half-hourly health run once it passes.
 #
 # Windows names every program still running 5 s into a shutdown in the System log
-# (winsrvext 100). At 2026-12-22 00:20:47 that was Steam's steamwebhelper.exe, and at every
-# shutdown since 2026-12-15 Steam's own log shows it starting a new web helper after Windows
-# had closed the first ("Restart webhelper process"). Its window has no title: the nameless
-# entry. This counts the owner's own shutdowns and restarts with Steam running, and those
-# where either happened. The System log here keeps only hours, so each run saves what it finds
-# in shutdown-events.json, and the count comes from there.
+# (winsrvext 100), when it also shows the screen the owner has to click through, and every
+# program that refused the shutdown in the Application log (Winsrv 10001). At 2026-12-22
+# 00:20:47 that was Steam's steamwebhelper.exe, then steam.exe, and at every shutdown since
+# 2026-12-15 Steam's own log shows it starting a new web helper after Windows had closed the
+# first ("Restart webhelper process"). Its window has no title: the nameless entry. This looks
+# at each of the owner's own shutdowns and restarts, from its start to the end of the session.
+# The System log here keeps only hours, so each run saves what it finds in
+# shutdown-events.json, and the count comes from there.
 #
-# `delayed_by` names every program Windows listed, for the checker to read; TvShell.exe in it
-# is the helper waiting for Steam under the label "Closing Steam", and is not a fault.
+# `delayed_by` names every program Windows listed, for the checker to read. TvShell.exe in it
+# is the helper waiting for Steam under the label "Closing Steam". That goes on by itself once
+# Steam is gone, so it is in the way only where Steam did not then close cleanly.
 
 request = "Shutting down or restarting the PC stops on a nameless program that won't close, and I have to click through it. Please fix it so Steam closes cleanly before Windows starts closing programs."
 symptom = "On shutting down or restarting DESKTOP-ML5F3PJ (2026-12-15 00:09, 2026-12-16 18:19, 2026-12-22 00:20), Windows showed a nameless program that would not close; the System log named steamwebhelper.exe as delaying system shutdown after 5000 ms, and Steam's log shows it restarting its web helper during the shutdown."
@@ -23,7 +26,7 @@ case = "shutdowns_with_steam"
 
 # Counted from the evening the fix was installed.
 run = [
-  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-22T22:30:00',
+  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --helper-logs "{home}\AppData\Local\TvShell" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-22T22:30:00',
 ]
 
 [measure.shutdowns_with_steam]
@@ -36,3 +39,20 @@ max = 0
 # And none in which Steam started a new one.
 [measure.webhelper_restarts]
 max = 0
+
+# Nor held up or refused by any other program, steam.exe included.
+[measure.programs_in_the_way]
+max = 0
+
+# Steam ended by its own exit, and the helper saw it gone before Windows went on.
+[measure.steam_not_closed_first]
+max = 0
+
+# Every shutdown went through: none called off at the screen, or ended with the power button.
+[measure.shutdowns_unfinished]
+max = 0
+
+# From the click to the end of the session. The helper gives Steam 20 s at most, and Steam's
+# own exits took 1 to 11 s here.
+[measure.longest_shutdown_seconds]
+max = 20
