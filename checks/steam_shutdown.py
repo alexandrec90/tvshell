@@ -125,12 +125,9 @@ def count(
 
 
 def read_events() -> list[dict]:
-    out = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", QUERY],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.strip()
+    cmd = ["powershell", "-NoProfile", "-Command", QUERY]
+    done = subprocess.run(cmd, capture_output=True, text=True, check=True)  # noqa: S603 - fixed query
+    out = done.stdout.strip()
     if not out:
         return []
     parsed = json.loads(out)

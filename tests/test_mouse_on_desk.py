@@ -106,8 +106,11 @@ def test_the_trace_does_not_judge_the_rule_by_its_own_wait():
 
 
 def method_body(text: str, name: str) -> str:
-    start = re.search(rf"void {name}\([^)]*\)\s*\{{", text)
-    assert start, f"{name} not found in {SOURCE.name}"
+    """The body of `Helper`'s own `name`: other windows in the file have methods of the same name."""
+    helper = re.search(r"^class Helper\b", text, re.MULTILINE)
+    assert helper, f"class Helper not found in {SOURCE.name}"
+    start = re.compile(rf"void {name}\([^)]*\)\s*\{{").search(text, helper.end())
+    assert start, f"Helper.{name} not found in {SOURCE.name}"
     depth, i = 1, start.end()
     while depth:
         depth += {"{": 1, "}": -1}.get(text[i], 0)
@@ -117,6 +120,15 @@ def method_body(text: str, name: str) -> str:
 
 def code_only(body: str) -> str:
     return "\n".join(line.split("//", 1)[0] for line in body.splitlines())
+
+
+def test_a_method_is_read_from_the_helper_not_from_an_earlier_window():
+    text = (
+        "static class A {\n    sealed class Window : Form {\n"
+        "        void WndProc(ref Message m) { other(); }\n    }\n}\n"
+        "class Helper : Form {\n    void WndProc(ref Message m) { if (x) { ours(); } }\n}\n"
+    )
+    assert method_body(text, "WndProc").strip() == "if (x) { ours(); }"
 
 
 def test_the_game_has_the_cursor_only_by_the_tested_decision():
