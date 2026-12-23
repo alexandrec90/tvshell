@@ -1,26 +1,41 @@
-"""Shutdowns of this PC that Steam's web helper held up, for the `steam-shutdown` check.
+"""What the owner's shutdowns of this PC stopped on, for the `steam-shutdown` check.
 
-Windows logs the start of a shutdown or restart (System log, User32 1074) and every program
-still running 5 s into it (winsrvext 100, "Process <path> is delaying system shutdown
-after 5000 milliseconds."). Steam's own logs say the rest: `Restart webhelper process` when
-Windows closed its web helper first and Steam started another in the middle of the shutdown,
-and `Shutdown` in `bootstrap_log.txt` when Steam itself ended.
+A shutdown or restart starts with User32 1074 (System log) and is over for the person when
+their session has ended (LocalSessionManager 23). Between the two, Windows names every program
+that stood in the way:
 
-This PC's System log keeps only hours, so each run adds the events it finds to a small file
-(`--ledger`) and counts from that: a shutdown is then counted for good, provided one run
-happens within hours of the next start, which the half-hourly health run sees to.
+- winsrvext 100 and 101 (System log): still running 5 s after it was told to close, which is
+  when Windows shows the "this app is preventing you from shutting down" screen;
+- Winsrv 10001 and 10002 (Application log): refused the shutdown, or was ended as hung.
+
+Steam's logs say when it started and when it ended by itself (`Startup`, `Shutdown` in
+`bootstrap_log.txt`), and when it started a new web helper because Windows had closed the
+first (`Restart webhelper process`). The helper's log says whether it saw Steam gone before it
+let Windows go on.
+
+This PC's System log keeps only hours and the other logs are rotated, so each run adds what it
+finds to a small file (`--ledger`) and counts from that: a shutdown is then counted for good,
+provided one run happens within hours of the next start, which the half-hourly health run sees
+to.
 
 Prints, for `acceptance.py`:
 
     shutdowns_with_steam = <shutdowns since `--since` that Steam was running at>
-    webhelper_delays = <those with a winsrvext 100 naming steamwebhelper.exe>
-    webhelper_restarts = <those with Steam restarting its web helper>
+    webhelper_delays = <shutdowns Steam's web helper was named in the way of>
+    webhelper_restarts = <shutdowns in which Steam restarted its web helper>
+    programs_in_the_way = <programs named in the way, summed over the shutdowns; the helper
+        waiting for Steam is one only when Steam did not then close cleanly>
+    steam_not_closed_first = <shutdowns with Steam that it did not leave by its own exit, seen
+        by the helper before Windows went on to the other programs>
+    shutdowns_unfinished = <shutdowns that never ended the session: called off, or the power cut>
+    longest_shutdown_seconds = <from its start to the end of the session>
     delayed_by = <every program Windows named, for the reader; not a number to bound>
 
-    python steam_shutdown.py report <Steam logs dir> --ledger <file> --since <local ISO time>
+    python steam_shutdown.py report <Steam logs dir> --helper-logs <dir> --ledger <file>
+        --since <local ISO time>
 
-Standard library only; the System log is read through PowerShell's Get-WinEvent, which needs
-no elevation for it.
+Standard library only; the event logs are read through PowerShell's Get-WinEvent, which needs
+no elevation for these.
 """
 
 from __future__ import annotations
@@ -33,100 +48,192 @@ import sys
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
-# Everything a shutdown closes is asked within its first minute; two leave room. A second
-# 1074 inside it (Windows logs one per caller) is the same shutdown.
+# Windows logs one 1074 per caller, so a second one this soon is the same shutdown. It is also
+# how far a shutdown that never ended the session is looked at, and how long one may be under
+# way before it counts as such.
 WINDOW = timedelta(seconds=120)
 
 WEBHELPER = "steamwebhelper.exe"
-DELAY = re.compile(r"Process (.+?) is delaying system shutdown", re.IGNORECASE)
-STEAM_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] (.*)$")
-RESTART = "Restart webhelper process"
+HELPER = "tvshell.exe"
 
-# Get-WinEvent fails when nothing matches, the usual case, so that is "no events", and the
-# catch keeps the exit code for a real failure.
+# An event's provider (without Microsoft's prefix, which Windows gives some and not others:
+# the delay's is plain `winsrvext`) and id, to what it says.
+EVENT_KINDS = {
+    ("user32", 1074): "start",
+    ("terminalservices-localsessionmanager", 23): "end",
+    ("winsrvext", 100): "in-the-way",
+    ("winsrvext", 101): "in-the-way",
+    ("winsrv", 10001): "in-the-way",
+    ("winsrv", 10002): "in-the-way",
+}
+PROGRAM = re.compile(
+    r"Process (?P<delays>.+?)(?: from package .+?)? is delaying system shutdown"
+    r"|(?:veto the shutdown|because it was hung): (?P<refuses>.+?)\.?\s*$",
+    re.IGNORECASE,
+)
+
+STEAM_LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\] (.*)$")
+# Within one second Steam's updater exits and starts Steam again, never the reverse: `steam-exit`
+# sorting before `steam-up` keeps the ledger, which is sorted, in that order.
+STEAM_KINDS = {
+    "Startup - Steam": "steam-up",
+    "Shutdown": "steam-exit",
+    "Restart webhelper process": "webhelper-restart",
+}
+# The tray helper's lines only: its tests write to the same log under the role `session-end`.
+HELPER_LINE = re.compile(r"^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)\.\d+ \w+ +helper\[\d+\] (.*)$")
+HELPER_KINDS = {
+    "Steam closed in ": "saw-steam-gone",
+    "Windows is ending the session; Steam is not running": "saw-no-steam",
+}
+
+# Get-WinEvent fails when nothing matches, so that is "no events", and the catch keeps the
+# exit code for a real failure.
 QUERY = (
-    "try { $e = @(Get-WinEvent -FilterHashtable @{LogName='System';Id=1074,100} -ErrorAction Stop) } "
+    "try { $e = @(Get-WinEvent -ErrorAction Stop -FilterHashtable "
+    "@{LogName='System';Id=1074,100,101},"
+    "@{LogName='Application';ProviderName='Microsoft-Windows-Winsrv';Id=10001,10002},"
+    "@{LogName='Microsoft-Windows-TerminalServices-LocalSessionManager/Operational';Id=23}) } "
     "catch [System.Exception] { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') "
     "{ $e = @() } else { throw } }; "
-    "@($e | Where-Object { $_.ProviderName -in 'User32','Microsoft-Windows-winsrvext' } | "
+    "ConvertTo-Json -Compress @($e | "
     "ForEach-Object { [pscustomobject]@{ t = $_.TimeCreated.ToString('yyyy-MM-ddTHH:mm:ss'); "
-    "id = $_.Id; message = $_.Message } }) | ConvertTo-Json -Compress"
+    "provider = $_.ProviderName; id = $_.Id; message = $_.Message } })"
 )
 
 
+class Shutdown(NamedTuple):
+    """`finished` is None when the session did not end; `until` is then how far to look."""
+
+    start: datetime
+    finished: datetime | None
+    until: datetime
+
+
+def entry(t: str, kind: str, program: str = "") -> dict:
+    return {"t": t, "kind": kind, "program": program}
+
+
 def readings(events: Iterable[dict]) -> list[dict]:
-    """The System log's events as ledger entries: `{"t", "program"}`, `program` "" for the
-    start of a shutdown, else the path Windows named as delaying it. Pure."""
+    """The event logs' events as ledger entries, any other event left out. Pure."""
     found = []
     for event in events:
-        if event["id"] == 1074:
-            found.append({"t": event["t"], "program": ""})
+        provider = event["provider"].lower().removeprefix("microsoft-windows-")
+        kind = EVENT_KINDS.get((provider, event["id"]))
+        if kind != "in-the-way":
+            if kind:
+                found.append(entry(event["t"], kind))
             continue
-        named = DELAY.search(event.get("message") or "")
-        if named:
-            found.append({"t": event["t"], "program": named.group(1)})
+        named = PROGRAM.search(event.get("message") or "")
+        path = (named["delays"] or named["refuses"]) if named else "a program not named"
+        found.append(entry(event["t"], kind, path.replace("/", "\\").rsplit("\\", 1)[-1].lower()))
+    return found
+
+
+def log_entries(
+    lines: Iterable[str], pattern: re.Pattern[str], kinds: dict[str, str]
+) -> list[dict]:
+    """The lines of a log whose text starts with one of `kinds`, as ledger entries. Pure."""
+    found = []
+    for line in lines:
+        match = pattern.match(line.strip())
+        if match:
+            day, time, text = match.groups()
+            found += [
+                entry(f"{day}T{time}", kind)
+                for start, kind in kinds.items()
+                if text.startswith(start)
+            ]
     return found
 
 
 def merge(known: Iterable[dict], new: Iterable[dict]) -> list[dict]:
-    """Both lists' entries, each once, oldest first. Pure."""
-    unique = {(e["t"], e["program"]) for e in [*known, *new]}
-    return [{"t": t, "program": program} for t, program in sorted(unique)]
+    """Both lists' entries, each once, oldest first. Pure.
 
-
-def steam_times(lines: Iterable[str], text: str) -> list[datetime]:
-    """When a Steam log wrote a line starting with `text`. Pure."""
-    times = []
-    for line in lines:
-        match = STEAM_LINE.match(line.strip())
-        if match and match.group(2).startswith(text):
-            times.append(datetime.fromisoformat(match.group(1)))
-    return times
-
-
-def count(
-    entries: list[dict], restarts: list[datetime], exits: list[datetime], since: datetime
-) -> dict[str, int | list[str]]:
-    """The readings of the shutdowns in `entries` at or after `since`. Pure.
-
-    Steam was running at a shutdown when anything of Steam's own shows in its window: its web
-    helper named or restarted, or its own `Shutdown` line.
+    An entry without a kind is from the first version of the ledger, which held only the start
+    of a shutdown (no program) and the path of a program delaying it.
     """
+    unique = set()
+    for e in [*known, *new]:
+        program = e["program"].replace("/", "\\").rsplit("\\", 1)[-1].lower()
+        unique.add((e["t"], e.get("kind") or ("in-the-way" if program else "start"), program))
+    return [entry(*key) for key in sorted(unique)]
+
+
+def times(entries: Iterable[dict], kind: str) -> list[datetime]:
+    return [datetime.fromisoformat(e["t"]) for e in entries if e["kind"] == kind]
+
+
+def shutdowns(entries: list[dict], since: datetime, now: datetime) -> list[Shutdown]:
+    """The shutdowns begun at or after `since`, but for one that may still be under way. Pure."""
     starts: list[datetime] = []
-    for entry in entries:
-        when = datetime.fromisoformat(entry["t"])
-        if not entry["program"] and when >= since and (not starts or when - starts[-1] > WINDOW):
+    for when in times(entries, "start"):
+        if when >= since and (not starts or when - starts[-1] > WINDOW):
             starts.append(when)
-    with_steam = delays = restarted = 0
+    ends = times(entries, "end")
+    found = []
+    for i, start in enumerate(starts):
+        following = starts[i + 1] if i + 1 < len(starts) else datetime.max
+        finished = next((end for end in ends if start <= end < following), None)
+        if finished or now - start > WINDOW:
+            found.append(Shutdown(start, finished, finished or start + WINDOW))
+    return found
+
+
+def steam_was_up(entries: list[dict], start: datetime) -> bool:
+    """Whether Steam's own log has it running at `start`: started, and neither ended since nor
+    taken down with the session before this one. Pure."""
+    last = ""
+    for e in entries:
+        if datetime.fromisoformat(e["t"]) >= start:
+            break
+        if e["kind"] in ("steam-up", "steam-exit", "end"):
+            last = e["kind"]
+    return last == "steam-up"
+
+
+def count(entries: list[dict], since: datetime, now: datetime) -> dict[str, int | list[str]]:
+    """The readings of the shutdowns in `entries` begun at or after `since`. Pure."""
+    with_steam = delays = restarts = in_the_way = not_first = unfinished = longest = 0
     named: set[str] = set()
-    for start in starts:
-
-        def during(when: datetime, start: datetime = start) -> bool:
-            return start <= when <= start + WINDOW
-
-        programs = {
-            e["program"].replace("/", "\\").rsplit("\\", 1)[-1].lower()
-            for e in entries
-            if e["program"] and during(datetime.fromisoformat(e["t"]))
-        }
+    for one in shutdowns(entries, since, now):
+        during = [e for e in entries if one.start <= datetime.fromisoformat(e["t"]) <= one.until]
+        kinds = {e["kind"] for e in during}
+        programs = {e["program"] for e in during if e["kind"] == "in-the-way"}
+        steam = (
+            WEBHELPER in programs
+            or not kinds.isdisjoint({"webhelper-restart", "steam-exit", "saw-steam-gone"})
+            or (steam_was_up(entries, one.start) and "saw-no-steam" not in kinds)
+        )
+        # Steam's own word that it ended itself, and the helper's that it was gone in time.
+        clean = "steam-exit" in kinds and not kinds.isdisjoint({"saw-steam-gone", "saw-no-steam"})
         named |= programs
-        delayed = WEBHELPER in programs
-        restart = any(during(t) for t in restarts)
-        delays += delayed
-        restarted += restart
-        with_steam += delayed or restart or any(during(t) for t in exits)
+        with_steam += steam
+        delays += WEBHELPER in programs
+        restarts += "webhelper-restart" in kinds
+        in_the_way += len(programs - {HELPER} if clean else programs)
+        not_first += steam and not clean
+        unfinished += one.finished is None
+        longest = max(longest, int((one.until - one.start).total_seconds()))
     return {
         "shutdowns_with_steam": with_steam,
         "webhelper_delays": delays,
-        "webhelper_restarts": restarted,
+        "webhelper_restarts": restarts,
+        "programs_in_the_way": in_the_way,
+        "steam_not_closed_first": not_first,
+        "shutdowns_unfinished": unfinished,
+        "longest_shutdown_seconds": longest,
         "delayed_by": sorted(named),
     }
 
 
 def read_events() -> list[dict]:
     cmd = ["powershell", "-NoProfile", "-Command", QUERY]
-    done = subprocess.run(cmd, capture_output=True, text=True, check=True)  # noqa: S603 - fixed query
+    done = subprocess.run(  # noqa: S603 - fixed query
+        cmd, capture_output=True, text=True, errors="replace", check=True
+    )
     out = done.stdout.strip()
     if not out:
         return []
@@ -153,16 +260,23 @@ def update_ledger(ledger: Path, new: list[dict]) -> list[dict]:
     return merged
 
 
-def report(logs: Path, ledger: Path, since: datetime, events: list[dict]) -> int:
-    if not logs.is_dir():
-        print(f"no Steam logs at {logs}", file=sys.stderr)
-        return 1
-    entries = update_ledger(ledger, readings(events))
-    restarts = steam_times(
-        read_lines(logs, "steamui_html.previous.txt", "steamui_html.txt"), RESTART
+def report(logs: Path, helper_logs: Path, ledger: Path, since: datetime, events: list[dict]) -> int:
+    for folder in (logs, helper_logs):
+        if not folder.is_dir():
+            print(f"no logs at {folder}", file=sys.stderr)
+            return 1
+    steam = read_lines(logs, "bootstrap_log.txt", "steamui_html.previous.txt", "steamui_html.txt")
+    helper = read_lines(helper_logs, "tvshell.old.log", "tvshell.log")
+    entries = update_ledger(
+        ledger,
+        [
+            *readings(events),
+            *log_entries(steam, STEAM_LINE, STEAM_KINDS),
+            *log_entries(helper, HELPER_LINE, HELPER_KINDS),
+        ],
     )
-    exits = steam_times(read_lines(logs, "bootstrap_log.txt"), "Shutdown")
-    for name, value in count(entries, restarts, exits, since).items():
+    # Local time, as every log here writes it.
+    for name, value in count(entries, since, datetime.now()).items():
         print(f"{name} = {', '.join(value) or 'nothing' if isinstance(value, list) else value}")
     return 0
 
@@ -172,10 +286,11 @@ def main(argv: list[str]) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     rep = sub.add_parser("report")
     rep.add_argument("logs", type=Path)
+    rep.add_argument("--helper-logs", type=Path, required=True)
     rep.add_argument("--ledger", type=Path, required=True)
     rep.add_argument("--since", type=datetime.fromisoformat, required=True)
     args = parser.parse_args(argv)
-    return report(args.logs, args.ledger, args.since, read_events())
+    return report(args.logs, args.helper_logs, args.ledger, args.since, read_events())
 
 
 if __name__ == "__main__":
