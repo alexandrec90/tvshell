@@ -231,9 +231,7 @@ def count(entries: list[dict], since: datetime, now: datetime) -> dict[str, int 
 
 def read_events() -> list[dict]:
     cmd = ["powershell", "-NoProfile", "-Command", QUERY]
-    done = subprocess.run(  # noqa: S603 - fixed query
-        cmd, capture_output=True, text=True, errors="replace", check=True
-    )
+    done = subprocess.run(cmd, capture_output=True, text=True, errors="replace", check=True)
     out = done.stdout.strip()
     if not out:
         return []

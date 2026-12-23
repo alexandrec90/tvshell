@@ -173,7 +173,7 @@ def measure(read: str, lines: Iterable[str], since: datetime) -> dict[str, int]:
 
 def ask(exe: Path) -> str:
     """The live desk, from a read-only mode of the installed helper."""
-    done = subprocess.run(  # noqa: S603 - the installed helper, fixed arguments
+    done = subprocess.run(
         [str(exe), "desk-blank", "read"], capture_output=True, text=True, check=False, timeout=60
     )
     return done.stdout.strip()
