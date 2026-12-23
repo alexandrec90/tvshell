@@ -96,11 +96,7 @@ def count(
     starts: list[datetime] = []
     for entry in entries:
         when = datetime.fromisoformat(entry["t"])
-        if (
-            not entry["program"]
-            and when >= since
-            and (not starts or when - starts[-1] > WINDOW)
-        ):
+        if not entry["program"] and when >= since and (not starts or when - starts[-1] > WINDOW):
             starts.append(when)
     with_steam = delays = restarted = 0
     named: set[str] = set()
