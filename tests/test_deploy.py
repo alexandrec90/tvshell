@@ -43,6 +43,12 @@ def test_csc_command_builds_windowless_exe_with_references():
     assert cmd[0] == "csc.exe" and cmd[-1] == "src.cs"
     assert "/target:winexe" in cmd and "/out:out.exe" in cmd
     assert {f"/r:{r}" for r in deploy.REFERENCES} <= set(cmd)
+    assert "/win32icon:src.ico" in cmd
+
+
+def test_the_helpers_icon_file_is_beside_its_source():
+    icon = deploy.SOURCE.with_suffix(".ico")
+    assert icon.read_bytes()[:4] == b"\x00\x00\x01\x00"
 
 
 def test_find_csc_missing_returns_none(tmp_path):

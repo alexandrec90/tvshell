@@ -5110,8 +5110,9 @@ class Helper : Form {
         return name + "[" + pid + "]" + title + " on " + where;
     }
 
-    // The tray icon is drawn here, a plain TV set, so the helper ships no image file and never
-    // borrows another program's icon (the game's own icon belongs to the game's tile only).
+    // The tray icon is drawn here, a plain TV set, and never borrows another program's icon (the
+    // game's own icon belongs to the game's tile only). helper/TvShell.ico is the same picture, built
+    // into the exe for Windows' Startup apps: change both together.
     static Icon DrawTrayIcon() {
         using (var bmp = new Bitmap(32, 32))
         using (var g = Graphics.FromImage(bmp)) {
