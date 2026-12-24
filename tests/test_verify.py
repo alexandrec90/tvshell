@@ -146,10 +146,15 @@ def test_drill_with_no_tv_to_drill_is_not_a_failure():
     assert check.ok and "nothing to drill" in check.detail
 
 
-def registry(run_value: str | None = f'"{Path("C:/install") / "TvShell.exe"}"') -> startup.Registry:
-    """HKCU with the startup entry as `run_value`; any write fails the test (verify only reads)."""
+def registry(
+    run_value: str | None = f'"{Path("C:/install") / "TvShell.exe"}"', off: bool = False
+) -> startup.Registry:
+    """HKCU with the startup entry as `run_value`, switched `off` in Startup apps or not; any
+    write fails the test (verify only reads)."""
 
     def read(key, name):
+        if off and (key, name) == (startup.APPROVED_KEY, startup.NAME):
+            return bytes([3]) + bytes(11)
         return run_value if (key, name) == (startup.RUN_KEY, startup.NAME) else None
 
     def write(*_args):
@@ -231,6 +236,19 @@ def test_run_does_not_drill_without_a_helper_to_undo_it():
     checks = run(exe, helpers=())
     assert [c.name for c in checks] == ["helper", "displays", "resolution", "startup", "errors"]
     assert ["desk-primary", "drill"] not in exe.ran
+    assert ["tv-mode", "drill"] not in exe.ran
+
+
+def test_run_without_a_helper_fails_unless_it_is_switched_off():
+    assert [c.name for c in run(FakeExe([GOOD]), helpers=()) if not c.ok] == ["helper"]
+
+
+def test_run_passes_and_drills_nothing_with_the_helper_switched_off():
+    exe = FakeExe([GOOD])
+    checks = run(exe, helpers=(), hkcu=registry(off=True))
+    assert all(c.ok for c in checks)
+    assert "switched off" in checks[0].detail
+    assert ["desk-primary", "drill"] not in exe.ran, "no helper would undo it"
     assert ["tv-mode", "drill"] not in exe.ran
 
 

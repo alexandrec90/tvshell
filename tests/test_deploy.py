@@ -224,6 +224,8 @@ class FakeDeploy:
             return f"startup: Windows starts {installed} at sign-in"
 
         monkeypatch.setattr(deploy.startup, "ensure", ensure)
+        self.off = False  # in Windows' Startup apps
+        monkeypatch.setattr(deploy.startup, "is_off", lambda: self.off)
 
     def main(self, *args: str) -> int:
         return deploy.main(["--install-dir", str(self.install_dir), *args])
@@ -253,6 +255,26 @@ def test_main_installs_and_restarts_only_the_helper(monkeypatch, tmp_path):
     ]
     assert fake.installed.read_bytes() == b"new"
     assert not (fake.install_dir / "TvShell.new.exe").exists()
+
+
+def test_main_does_not_start_a_helper_switched_off_in_startup_apps(monkeypatch, tmp_path, capsys):
+    # A merge installed every half hour would bring back what the owner turned off.
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    fake.off = True
+    assert fake.main() == 0
+    assert fake.installed.read_bytes() == b"new"
+    assert fake.calls == ["tests started", "tests awaited"]
+    assert "not started" in capsys.readouterr().out
+
+
+def test_main_restarts_a_running_helper_though_it_is_switched_off(monkeypatch, tmp_path):
+    # Started by hand for the evening: the new build replaces it.
+    fake = FakeDeploy(
+        monkeypatch, tmp_path, running=[{"ProcessId": 11, "CommandLine": "TvShell.exe"}]
+    )
+    fake.off = True
+    assert fake.main() == 0
+    assert [str(fake.installed)] in fake.calls
 
 
 def test_main_installs_even_when_the_helper_tests_fail(monkeypatch, tmp_path, capsys):

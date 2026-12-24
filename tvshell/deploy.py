@@ -10,7 +10,8 @@ install; the tests run beside it and say afterwards what the fix broke.
    directory and the background helper restarted. A running exe cannot be overwritten on
    Windows but can be renamed, so the old one is moved aside first; a launcher still
    running from it (a game or Kodi in progress) keeps running and is left alone -- only
-   the helper itself is restarted. Every deploy, ``--if-stale`` with nothing to install
+   the helper itself is restarted, and one that was not running stays so while it is
+   switched off in Windows' Startup apps. Every deploy, ``--if-stale`` with nothing to install
    included, also points Windows' startup entry at the installed exe (``tvshell.startup``),
    and writes the speaker's Equalizer APO chain (``tvshell.speaker``).
 4. **Verify** (``tvshell.verify``), once the tests are done: the installed helper is judged
@@ -294,7 +295,10 @@ def main(argv: list[str] | None = None) -> int:
     staged = args.install_dir / "TvShell.new.exe"
     shutil.copy2(built, staged)
     started = _dt.datetime.now().replace(microsecond=0)
-    for pid in helper_pids(running_tvshell()):
+    running = helper_pids(running_tvshell())
+    # Switched off in Startup apps and not running: a merge must not bring it back.
+    wanted = bool(running) or not startup.is_off()
+    for pid in running:
         subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, check=False)  # noqa: S603, S607 - Windows' taskkill on a PID we just listed
     target = args.install_dir / "TvShell.exe"
     try:
@@ -303,9 +307,16 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         # The helper is already stopped: whatever happened, start the exe that is in place,
         # so a failed swap never leaves the TV without it.
-        if target.exists():
+        if target.exists() and wanted:
             subprocess.Popen([str(target)], cwd=args.install_dir)  # noqa: S603 - the installed exe
-    print(f"installed and restarted {target}; its tests are still running", flush=True)
+    if wanted:
+        print(f"installed and restarted {target}; its tests are still running", flush=True)
+    else:
+        print(
+            f"installed {target}, not started: it is switched off in Windows' Startup apps; "
+            "its tests are still running",
+            flush=True,
+        )
     # The drill makes the TV primary for a moment, which a test reading the live displays
     # would see as the fault, so the live checks wait for the tests to finish.
     green = tests_passed(tests)

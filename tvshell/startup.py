@@ -2,12 +2,15 @@
 
 Nothing wrote that value before: it had been set by hand once, and when it went, a
 reboot left the TV with no helper for the rest of the evening and nothing said so. So the
-deploy writes it on every run (`ensure`), and ``tvshell.verify`` reports it missing,
-pointing elsewhere, or switched off in Task Manager's startup apps (`check`).
+deploy writes it on every run (`ensure`), and ``tvshell.verify`` reports it missing or
+pointing elsewhere (`check`).
 
-Task Manager switches an entry off without touching ``Run``: it records the choice under
-``Explorer\\StartupApproved\\Run``, a binary value whose first byte is odd when the entry
-is off. `ensure` leaves that choice alone (someone made it), and `check` reports it.
+Windows' Startup apps list switches an entry off without touching ``Run``: it records the
+choice under ``Explorer\\StartupApproved\\Run``, a binary value whose first byte is odd when
+the entry is off. That is the owner's to work, and off is not a fault: this PC is short of
+memory and the TV is not always wanted (2026-12-24). `ensure` leaves the choice alone, and
+a helper that is not running while it is off (`is_off`) is neither restarted by a deploy
+nor reported by the checks.
 """
 
 from __future__ import annotations
@@ -72,6 +75,12 @@ def switched_off(approval: object | None) -> bool:
     return isinstance(approval, bytes) and len(approval) > 0 and approval[0] % 2 == 1
 
 
+def is_off(registry: Registry | None = None) -> bool:
+    """Whether the owner switched the helper off in Windows' Startup apps."""
+    registry = registry or Registry()
+    return switched_off(registry.read(APPROVED_KEY, NAME))
+
+
 def ensure(exe: Path, registry: Registry | None = None) -> str:
     """Point the startup entry at `exe`; returns what was done, for the deploy's output."""
     registry = registry or Registry()
@@ -85,7 +94,8 @@ def ensure(exe: Path, registry: Registry | None = None) -> str:
 
 
 def check(exe: Path, registry: Registry | None = None) -> tuple[bool, str]:
-    """Whether Windows will start `exe` at the next sign-in, and why not when it will not."""
+    """Whether the startup entry is right, and what is wrong when it is not. Switched off in
+    Startup apps is right: the owner's choice."""
     registry = registry or Registry()
     wanted = command(exe)
     found = registry.read(RUN_KEY, NAME)
@@ -93,6 +103,6 @@ def check(exe: Path, registry: Registry | None = None) -> tuple[bool, str]:
         return False, f"no startup entry: HKCU\\{RUN_KEY} has no {NAME} value"
     if found != wanted:
         return False, f"the startup entry starts {found!r}, not {wanted}"
-    if switched_off(registry.read(APPROVED_KEY, NAME)):
-        return False, "the startup entry is switched off in Task Manager's startup apps"
+    if is_off(registry):
+        return True, "switched off in Windows' Startup apps, the owner's choice"
     return True, f"Windows starts {exe} at sign-in"

@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 
+import pytest
+
 from tvshell import health
 
 T = dt.datetime(2026, 11, 21, 11, 35, 44)
@@ -253,6 +255,27 @@ def make_check(
         helpers=lambda: list(helpers),
         signed_in=lambda: signed_in,
     )
+
+
+@pytest.fixture(autouse=True)
+def startup_switch(monkeypatch):
+    """The helper's entry in Windows' Startup apps, on: never this PC's own registry."""
+    monkeypatch.setattr(health.startup, "is_off", lambda: False)
+
+
+def test_helper_switched_off_in_startup_apps_is_a_note(tmp_path, monkeypatch):
+    # The owner turned it off to free memory (2026-12-24); long after sign-in, no fixer.
+    monkeypatch.setattr(health.startup, "is_off", lambda: True)
+    late = T - health.STARTUP_GRACE - dt.timedelta(hours=1)
+    report = make_check(tmp_path, helpers=(), signed_in=late)
+    assert report.findings == []
+    assert [n.kind for n in report.notes] == ["helper-off"]
+
+
+def test_a_running_helper_says_nothing_of_the_switch(tmp_path, monkeypatch):
+    monkeypatch.setattr(health.startup, "is_off", lambda: True)
+    report = make_check(tmp_path)
+    assert (report.findings, report.notes) == ([], [])
 
 
 def test_helper_not_yet_started_after_sign_in_is_a_note(tmp_path):
