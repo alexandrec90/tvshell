@@ -3,7 +3,8 @@
 The helper's tests judge its decisions; this judges the installed helper at work. Each
 check reads live state and is one line of the answer:
 
-- ``helper``: a tray helper is running.
+- ``helper``: a tray helper is running, unless the owner switched it off in Windows' Startup
+  apps. With none running, nothing is drilled.
 - ``displays``: the desk is the primary display, not the TV (``TvShell.exe desk-primary
   check``, read-only).
 - ``resolution``: the TV is at the mode ``tv.cfg`` wants (``mode=``), when it wants one
@@ -207,13 +208,13 @@ def run(
     pc = pc or Pc()
     exe = install_dir / "TvShell.exe"
     since = since or health.window_start(_dt.datetime.now(), exe)
-    checks = [
-        helper_check(pc.helpers, sleep=pc.sleep),
-        displays_check(exe, pc.runner),
-        resolution_check(exe, pc.runner),
-    ]
+    helper = helper_check(pc.helpers, sleep=pc.sleep)
+    running = helper.ok
+    if not running and startup.is_off(pc.registry):
+        helper = Check("helper", True, "not running: switched off in Windows' Startup apps")
+    checks = [helper, displays_check(exe, pc.runner), resolution_check(exe, pc.runner)]
     # Only with a helper to do the undoing, and from a layout that is right to begin with.
-    if drill and all(c.ok for c in checks):
+    if drill and running and all(c.ok for c in checks):
         checks.append(drill_check(exe, pc.runner, pc.sleep))
         checks.append(resolution_drill_check(exe, pc.runner, pc.sleep))
     # After the drill's condition: a missing startup entry is no reason to skip the drill.

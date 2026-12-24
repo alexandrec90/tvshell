@@ -27,6 +27,7 @@ What counts as a problem:
   Within `STARTUP_GRACE` of sign-in it is a note (`helper-starting`): Windows starts it
   from its `Run` value minutes after sign-in on a busy boot. Closed with Exit in its tray
   menu since sign-in, it is a note too (`helper-closed`): the person's choice, not a defect.
+  So is one switched off in Windows' Startup apps (`helper-off`).
 - **mark**: a problem the person marked on the TV (`marks/<time>/`, Minus and Plus held or
   the tray) that no fixer has resolved yet: no `resolved.txt` in its folder. The fixer
   writes that file, saying what it found and changed, once it has dealt with the mark.
@@ -56,7 +57,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from tvshell import processes
+from tvshell import processes, startup
 from tvshell.tiles import INSTALL_DIR
 
 REPO = Path(__file__).resolve().parent.parent
@@ -124,6 +125,8 @@ STARTUP_GRACE = _dt.timedelta(minutes=5)
 HELPER_CLOSED = "helper-closed"
 # What the helper logs then. Must match `Helper.ExitChosen` in helper/TvShell.cs.
 HELPER_EXIT = "helper closing (Exit from the tray menu)"
+# A note: no helper because the owner switched it off in Windows' Startup apps.
+HELPER_OFF = "helper-off"
 
 
 @dataclass(frozen=True)
@@ -561,7 +564,11 @@ def check(
     marked = mark_finding(places.marks_dir, now)
     if marked:
         findings.append(marked)
-    if not helpers():
+    running = helpers()
+    if not running and startup.is_off():
+        off = "the TvShell tray helper is switched off in Windows' Startup apps"
+        notes.append(Finding(HELPER_OFF, now.strftime(STAMP), off))
+    elif not running:
         # The whole log, not the window: an exit two days ago still says why there is no helper.
         closed = closed_by_choice(read_entries(log_dir, _dt.datetime.min))
         down = helper_down(now, signed_in(), closed)

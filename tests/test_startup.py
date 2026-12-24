@@ -110,12 +110,23 @@ def test_check_fails_on_an_entry_that_starts_something_else():
     assert not ok and "elsewhere" in detail
 
 
-def test_check_fails_when_switched_off_in_task_manager():
+def test_check_takes_switched_off_as_the_owners_choice():
     hkcu = FakeHkcu(
         {(startup.RUN_KEY, startup.NAME): WANTED, (startup.APPROVED_KEY, "TvShell"): OFF}
     )
     ok, detail = startup.check(EXE, hkcu.registry())
-    assert not ok and "switched off" in detail
+    assert ok and "switched off" in detail
+
+
+def test_check_still_fails_a_wrong_entry_that_is_switched_off():
+    hkcu = FakeHkcu({(startup.APPROVED_KEY, "TvShell"): OFF})
+    assert not startup.check(EXE, hkcu.registry())[0]
+
+
+def test_is_off_reads_the_approval():
+    assert startup.is_off(FakeHkcu({(startup.APPROVED_KEY, "TvShell"): OFF}).registry())
+    assert not startup.is_off(FakeHkcu({(startup.APPROVED_KEY, "TvShell"): ON}).registry())
+    assert not startup.is_off(FakeHkcu().registry())
 
 
 def test_off_windows_nothing_is_read_and_a_write_is_refused(monkeypatch):
