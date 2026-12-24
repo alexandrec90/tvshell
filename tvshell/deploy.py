@@ -90,13 +90,15 @@ def find_csc(windir: str | None = None) -> Path | None:
 
 
 def csc_command(csc: Path, source: Path, output: Path) -> list[str]:
-    """The compiler invocation for a windowless (tray) exe."""
+    """The compiler invocation for a windowless (tray) exe. Its icon, the .ico beside the
+    source, is the tray's picture: Windows' Startup apps shows the exe's own."""
     refs = [f"/r:{name}" for name in REFERENCES]
     return [
         str(csc),
         "/nologo",
         "/target:winexe",
         "/optimize",
+        f"/win32icon:{source.with_suffix('.ico')}",
         f"/out:{output}",
         *refs,
         str(source),
