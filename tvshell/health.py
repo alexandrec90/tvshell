@@ -25,7 +25,8 @@ What counts as a problem:
   controller that talks to the wrong screen, which is what the person sees.
 - **helper-down**: the tray helper is not running, so nothing above is being recorded.
   Within `STARTUP_GRACE` of sign-in it is a note (`helper-starting`): Windows starts it
-  from its `Run` value minutes after sign-in on a busy boot.
+  from its `Run` value minutes after sign-in on a busy boot. Closed with Exit in its tray
+  menu since sign-in, it is a note too (`helper-closed`): the person's choice, not a defect.
 - **mark**: a problem the person marked on the TV (`marks/<time>/`, Minus and Plus held or
   the tray) that no fixer has resolved yet: no `resolved.txt` in its folder. The fixer
   writes that file, saying what it found and changed, once it has dealt with the mark.
@@ -119,6 +120,10 @@ NOT_RUN = "not-run-here"
 # busy boot (2 min 48 s on 2026-12-21); past this, no helper is `HELPER_DOWN`.
 HELPER_STARTING = "helper-starting"
 STARTUP_GRACE = _dt.timedelta(minutes=5)
+# A note: no helper because the person chose Exit in its tray menu since signing in.
+HELPER_CLOSED = "helper-closed"
+# What the helper logs then. Must match `Helper.ExitChosen` in helper/TvShell.cs.
+HELPER_EXIT = "helper closing (Exit from the tray menu)"
 
 
 @dataclass(frozen=True)
@@ -493,8 +498,11 @@ class Places:
         return self.log_dir / "marks"
 
 
-def helper_down(now: _dt.datetime, signed_in: _dt.datetime | None) -> Finding:
-    """No helper running: a note while Windows may not have started it yet, else a finding. Pure.
+def helper_down(
+    now: _dt.datetime, signed_in: _dt.datetime | None, closed: _dt.datetime | None = None
+) -> Finding:
+    """No helper running: a note while Windows may not have started it yet, or when the person
+    closed it since signing in (`closed`), else a finding. Pure.
 
     Windows runs the `Run` value a while after sign-in: on 2026-12-21 the check ran 1 min
     52 s after it and the helper started 56 s later, a red for a helper that was starting.
@@ -507,7 +515,25 @@ def helper_down(now: _dt.datetime, signed_in: _dt.datetime | None) -> Finding:
             f"no TvShell tray helper yet, {int((now - signed_in).total_seconds())} s after "
             "sign-in: Windows starts it from its Run value",
         )
+    if signed_in is not None and closed is not None and closed >= signed_in:
+        return Finding(
+            HELPER_CLOSED,
+            closed.strftime(STAMP),
+            "the person closed the TvShell tray helper from its menu; Windows starts it again "
+            "at the next sign-in",
+        )
     return Finding(HELPER_DOWN, when, "the TvShell tray helper is not running", where="helper/tray")
+
+
+def closed_by_choice(entries: Sequence[Entry]) -> _dt.datetime | None:
+    """When the person closed the last helper that ran, or None if that is not how it went. Pure.
+
+    Any line from a later helper means one started after the exit, so the exit explains nothing."""
+    ours = [e for e in entries if e.source.startswith("helper[")]
+    if not ours:
+        return None
+    last = [e for e in ours if e.source == ours[-1].source]
+    return next((e.when for e in reversed(last) if e.message == HELPER_EXIT), None)
 
 
 def check(
@@ -536,8 +562,10 @@ def check(
     if marked:
         findings.append(marked)
     if not helpers():
-        down = helper_down(now, signed_in())
-        (notes if down.kind == HELPER_STARTING else findings).append(down)
+        # The whole log, not the window: an exit two days ago still says why there is no helper.
+        closed = closed_by_choice(read_entries(log_dir, _dt.datetime.min))
+        down = helper_down(now, signed_in(), closed)
+        (findings if down.kind == HELPER_DOWN else notes).append(down)
     return Report(since.strftime(STAMP), now.strftime(STAMP), findings, notes)
 
 
