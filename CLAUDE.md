@@ -340,7 +340,8 @@ and devkit runs it every half hour on this PC as `scripts/health.py` (the runtim
 contract in `.claude/rules/local-e2e.md`), right after its deploy, idle PC or not. Each
 problem is a `FAILED health::<kind>::<where>` line: a crash (app, module, exception code),
 an ERROR line (role and the message with its numbers taken out), Windows refusing most
-focus changes, the helper not running. No time, count or pid is in the id, so forty of
+focus changes, the helper not running (a note when the person chose Exit in its tray menu
+since signing in). No time, count or pid is in the id, so forty of
 one crash send one fixer. That is how a problem on the TV reaches the fix pass with
 nobody reporting it; the `local` e2e tier no longer runs it, or each crash went twice.
 A Kodi crash after Kodi's own last log line ("Exiting the application...") is a WARN and

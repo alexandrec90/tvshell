@@ -4055,6 +4055,7 @@ static class Program {
         if (mode == "app-exit") return AppExit.Cli(args);
         if (mode == "bp-restart") return BpRestart.Cli(args);
         if (mode == "session-end") return SessionEnd.Cli(args);
+        if (mode == "closed-by") return Helper.ClosedByCli(args);
         if (mode == "wait-out-kodi") return KodiLauncher.WaitOutCli(args);
         if (mode == "kodi-restart") return KodiLauncher.RestartCli(args);
         if (mode == "kodi-resume") return KodiLauncher.ResumeCli(args);
@@ -4940,7 +4941,7 @@ class Helper : Form {
             // standby showing half its picture (2026-12-14), so this mark is the only record of
             // it, and the dell-wake check counts it (checks/desk_wake.py, Mark.DeskWokeWrong).
             new ToolStripMenuItem("A desk monitor woke with a wrong picture", null, (s, e) => { markWanted = Mark.DeskWokeWrong; }),
-            new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (s, e) => Close()) });
+            new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (s, e) => { exitChosen = true; Close(); }) });
         Icon ico = SystemIcons.Application;
         try { ico = DrawTrayIcon(); } catch { }
         var tip = "TvShell (Ctrl+Alt+T: move the game)";
@@ -5532,6 +5533,23 @@ class Helper : Form {
         base.WndProc(ref m);
         } finally { Stall.Leave(was); }
     }
+    // What closed the helper, for its last log line. The health check takes ExitChosen as the
+    // person's own choice (HELPER_EXIT in tvshell/health.py), so nothing else may log it: a
+    // WM_CLOSE from another program has the same CloseReason as the menu's Close().
+    const string ExitChosen = "Exit from the tray menu";
+    bool exitChosen = false;
+    static string ClosedBy(CloseReason reason, bool chosen) {
+        if (reason == CloseReason.WindowsShutDown) return "Windows is ending the session";
+        return chosen ? ExitChosen : "not from the tray menu: " + reason;
+    }
+    // `TvShell.exe closed-by <CloseReason> <menu|other>`: prints what the log would say. Exits
+    // 254 on bad arguments.
+    public static int ClosedByCli(string[] args) {
+        CloseReason reason;
+        if (args.Length != 3 || !Enum.TryParse(args[1], out reason) || (args[2] != "menu" && args[2] != "other")) return 254;
+        Console.WriteLine(ClosedBy(reason, args[2] == "menu"));
+        return 0;
+    }
     protected override void OnFormClosed(FormClosedEventArgs e) {
         N.UnregisterHotKey(Handle, HOTKEY);
         if (keyHook != IntPtr.Zero) N.UnhookWindowsHookEx(keyHook);
@@ -5540,7 +5558,7 @@ class Helper : Form {
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplays;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
         Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
-        Cfg.Log("helper closing (" + (e.CloseReason == CloseReason.WindowsShutDown ? "Windows is ending the session" : "Exit from the tray menu") + ")");
+        Cfg.Log("helper closing (" + ClosedBy(e.CloseReason, exitChosen) + ")");
         Trace.Flush(2000);
         if (DeskBlank.Stage != DeskBlank.StageNone) { DeskBlank.Power(DeskBlank.Stage == DeskBlank.StageEarly, DeskBlank.PowerOn); DeskBlank.Stage = DeskBlank.StageNone; }   // never leave the desk dark behind us
         var all = new N.RECT { L = -32000, T = -32000, R = 32000, B = 32000 }; N.ClipCursor(ref all);

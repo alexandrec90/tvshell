@@ -283,6 +283,47 @@ def test_helper_down_with_nobody_signed_in_is_a_finding(tmp_path):
     assert [f.kind for f in report.findings] == ["helper-down"]
 
 
+# 2026-12-23: Exit chosen in the tray menu at 18:03, and the check red from then on.
+CLOSED = (
+    "2026-11-19 11:23:46.183 INFO  helper[12520] helper started: TvShell.exe\n"
+    "2026-11-19 18:03:05.683 INFO  helper[12520] helper closing (Exit from the tray menu)\n"
+    "2026-11-19 18:03:05.705 INFO  helper[12520] helper exited\n"
+    "2026-11-19 18:30:11.620 INFO  desk-blank[20604] tv.cfg: TV monitor\n"
+)
+SIGNED_IN = dt.datetime(2026, 11, 19, 11, 20)
+
+
+def test_helper_the_person_closed_is_a_note(tmp_path):
+    # Closed more than `WINDOW` ago: still closed by choice, however old the line.
+    report = make_check(tmp_path, CLOSED, helpers=(), signed_in=SIGNED_IN)
+    assert report.findings == []
+    assert [(n.kind, n.when) for n in report.notes] == [("helper-closed", "2026-11-19 18:03:05")]
+
+
+def test_helper_closed_before_this_sign_in_is_down(tmp_path):
+    # Windows should have started it again at sign-in.
+    signed_in = dt.datetime(2026, 11, 20, 9, 0)
+    report = make_check(tmp_path, CLOSED, helpers=(), signed_in=signed_in)
+    assert [f.kind for f in report.findings] == ["helper-down"]
+
+
+def test_helper_started_again_after_an_exit_and_gone_is_down(tmp_path):
+    log = CLOSED + "2026-11-19 19:00:00.000 INFO  helper[77] priority Normal -> AboveNormal\n"
+    report = make_check(tmp_path, log, helpers=(), signed_in=SIGNED_IN)
+    assert [f.kind for f in report.findings] == ["helper-down"]
+
+
+def test_helper_closed_by_something_else_is_down(tmp_path):
+    log = CLOSED.replace("Exit from the tray menu", "not from the tray menu: UserClosing")
+    report = make_check(tmp_path, log, helpers=(), signed_in=SIGNED_IN)
+    assert [f.kind for f in report.findings] == ["helper-down"]
+
+
+def test_closed_by_choice_without_a_helper_line_is_none():
+    assert health.closed_by_choice([]) is None
+    assert health.closed_by_choice([health.Entry(T, "INFO", "kodi[7]", "x")]) is None
+
+
 def test_check_healthy(tmp_path):
     report = make_check(tmp_path, "2026-11-21 11:00:00.000 INFO  helper[1] helper started\n")
     assert report.findings == []
