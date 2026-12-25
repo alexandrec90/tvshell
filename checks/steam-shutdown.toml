@@ -24,9 +24,13 @@ on = "DESKTOP-ML5F3PJ"
 # Nothing to judge until the owner next shuts down or restarts this PC with Steam running.
 case = "shutdowns_with_steam"
 
-# Counted from the evening the fix was installed.
+# Counted from the moment the last fix was installed. Steam's own went in on 2026-12-22. The
+# shutdown of 2026-12-25 00:58 then stopped on syncthing.exe, which data-lake's
+# `scripts/archive-sync.py` runs; the one that ends it in time was installed on this PC at
+# the moment below. The ledger keeps every shutdown for good, so an earlier start would keep
+# this red over one that fix has since answered.
 run = [
-  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --helper-logs "{home}\AppData\Local\TvShell" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-22T22:30:00',
+  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --helper-logs "{home}\AppData\Local\TvShell" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-25T15:14:30',
 ]
 
 [measure.shutdowns_with_steam]
