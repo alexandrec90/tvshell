@@ -1,8 +1,9 @@
 // TvShell - keeps Steam Big Picture on the TV (secondary display) and the desk display an
 // ordinary desktop. One exe, several modes:
 //   TvShell.exe              -> background helper (tray icon, hotkey Ctrl+Alt+T)
-//   TvShell.exe kodi <what>  -> Steam tile: Kodi on the TV (tv, radio, cbcradio, gem)
+//   TvShell.exe kodi <what>  -> Steam tile: Kodi on the TV (tv, radio, cbcradio, gem, prime)
 //   TvShell.exe youtube      -> Steam tile: YouTube's TV interface on the TV
+//   TvShell.exe tubi         -> Steam tile: Tubi's TV interface on the TV
 //   TvShell.exe backwhen-app -> Steam tile: BackWhenTV's Windows app (backwhentv-app\) on the TV
 //   TvShell.exe launch       -> Steam tile: the game from game.cfg, started through its
 //                               store launcher so Steam Input (controller) attaches. On the TV.
@@ -10,7 +11,7 @@
 // The game is optional and named only in game.cfg beside the exe, never in this source.
 // Nothing here touches any program's memory. It moves windows and focus, holds back a physical
 // key pressed while the TV has focus (the keyboard belongs to the desk), and sends keys only to a
-// keyboard-only app on the TV (BackWhenTV's) while that app has focus (PadKeys).
+// keyboard-only app on the TV (BackWhenTV's, Tubi) while that app has focus (PadKeys).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -1202,15 +1203,16 @@ static class PadKeys {
     }
 
     // The key presses for newly pressed buttons, each a virtual-key list pressed together:
-    // the D-pad is the arrows, A is Enter, B is Esc, and Minus closes the app (Alt+F4).
-    public static List<byte[]> Keys(int pressed) {
+    // the D-pad is the arrows, A is Enter, B is the app's back key (Esc unless it has another),
+    // and Minus closes the app (Alt+F4).
+    public static List<byte[]> Keys(int pressed, byte back = 0x1B) {
         var keys = new List<byte[]>();
         if ((pressed & Up) != 0) keys.Add(new byte[] { 0x26 });
         if ((pressed & Down) != 0) keys.Add(new byte[] { 0x28 });
         if ((pressed & Left) != 0) keys.Add(new byte[] { 0x25 });
         if ((pressed & Right) != 0) keys.Add(new byte[] { 0x27 });
         if ((pressed & A) != 0) keys.Add(new byte[] { 0x0D });
-        if ((pressed & B) != 0) keys.Add(new byte[] { 0x1B });
+        if ((pressed & B) != 0) keys.Add(new byte[] { back });
         if ((pressed & Minus) != 0) keys.Add(new byte[] { 0x12, 0x73 });
         return keys;
     }
@@ -1220,7 +1222,7 @@ static class PadKeys {
         for (int i = combo.Length - 1; i >= 0; i--) N.keybd_event(combo[i], 0, 2 /*KEYEVENTF_KEYUP*/, UIntPtr.Zero);
     }
 
-    // `TvShell.exe pad-keys <hex report>`: prints Buttons and the keys for them (as if all were
+    // `TvShell.exe pad-keys <hex report> [<back key, hex>]`: prints Buttons and the keys for them (as if all were
     // newly pressed), and exits 0, or 2 for a report it does not know. Lets the tests run without a pad.
     public static int Cli(string[] args) {
         if (args.Length < 2) return 254;
@@ -1229,7 +1231,7 @@ static class PadKeys {
         for (int i = 0; i < rep.Length; i++) rep[i] = Convert.ToByte(hex.Substring(i * 2, 2), 16);
         int b = Buttons(rep);
         if (b < 0) { Console.WriteLine("unknown"); return 2; }
-        Console.WriteLine(b + " " + string.Join(" ", Keys(b).Select(c => string.Join("+", c.Select(v => v.ToString("X2"))))));
+        Console.WriteLine(b + " " + string.Join(" ", (args.Length > 2 ? Keys(b, Convert.ToByte(args[2], 16)) : Keys(b)).Select(c => string.Join("+", c.Select(v => v.ToString("X2"))))));
         return 0;
     }
 }
@@ -4097,6 +4099,7 @@ static class Program {
         if (mode == "launch") return Launcher.Run();
         if (mode == "kodi") return KodiLauncher.Run(args.Length > 1 ? args[1].ToLowerInvariant() : "tv");
         if (mode == "backwhen-app") return BackWhenApp.Run();
+        if (mode == "web-app") return WebApp.Cli(args);
         var webApp = WebApp.ForMode(mode);
         if (webApp != null) return WebAppLauncher.Run(webApp);
         if (mode == "launch-desk") return Launcher.ViaSteam("desk");
@@ -4541,6 +4544,7 @@ static class KodiLauncher {
         { "radio",    "ActivateWindow(Music,plugin://plugin.audio.radiobrowser/,return)" },
         { "cbcradio", "ActivateWindow(Music,plugin://plugin.audio.cbcradio/,return)" },
         { "gem",      "ActivateWindow(Videos,plugin://plugin.video.cbc/,return)" },
+        { "prime",    "ActivateWindow(Videos,plugin://plugin.video.amazon-test/,return)" },
     };
     public static int Run(string target) {
         Func<Process> StartKodi = () => {
@@ -4767,7 +4771,10 @@ static class KodiLauncher {
 
 // A web app that runs in its own Chrome (separate profile, kiosk mode) on the TV.
 class WebApp {
-    public string Mode, Name, ProfileDir, Url, UserAgent;
+    public string Mode, Name, ProfileDir, Url, UserAgent, Switches;   // Switches: Chrome's, for this app alone
+    // Set for an app that reads only the keyboard: the helper turns the controller into keys
+    // (PadKeys), and this is the one that goes back in it. 0: Steam Input drives the app.
+    public byte BackKey;
     public string PidFile { get { return Path.Combine(Cfg.Dir, Mode + ".pid"); } }
     public string Profile { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ProfileDir); } }
 
@@ -4776,8 +4783,26 @@ class WebApp {
         // so identify as one.
         new WebApp { Mode = "youtube", Name = "YouTube", ProfileDir = "yt-profile", Url = "https://www.youtube.com/tv",
             UserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)" },
+        // Steam tile "Tubi": the interface Tubi serves Vizio TVs, one page per make of TV. Tried
+        // 2026-12-25: the Android TV one hands a film to a player inside Android, so in Chrome every
+        // film was a blank screen; the LG one plays, but no key a keyboard has goes back in it. This
+        // one plays, and reads only the keyboard: the arrows, Enter, and Backspace to go back.
+        new WebApp { Mode = "tubi", Name = "Tubi", ProfileDir = "tubi-profile", Url = "https://ott-vizio.tubitv.com/", BackKey = 0x08,
+            // It asks for the TV's own services on this device, and Chrome's question about that took
+            // every key, with nothing on the couch to answer it. Refused, the page works.
+            Switches = "--deny-permission-prompts" },
     };
     public static WebApp ForMode(string mode) { return All.FirstOrDefault(a => a.Mode == mode); }
+
+    // `TvShell.exe web-app <mode>`: prints that web app's name, profile folder, address, its back
+    // key when the controller becomes keys for it, and its own Chrome switches, and exits 0; 2 for a mode that is no web app.
+    public static int Cli(string[] args) {
+        if (args.Length != 2) return 254;
+        var app = ForMode(args[1]);
+        if (app == null) return 2;
+        Console.WriteLine(string.Join("|", app.Name, app.ProfileDir, app.Url, app.BackKey == 0 ? "no keys" : "back " + app.BackKey.ToString("X2"), app.Switches ?? ""));
+        return 0;
+    }
 
     // The app's browser window, from the PID its launcher records. The PID counts only while its
     // process really is this app's browser (see TvSeat.IsYouTubeBrowser): a killed launcher leaves
@@ -4848,8 +4873,8 @@ static class WebAppLauncher {
         var profile = app.Profile;
         var ua = string.IsNullOrEmpty(app.UserAgent) ? "" : "--user-agent=\"" + app.UserAgent + "\" ";
         var args = string.Format("--user-data-dir=\"{0}\" --kiosk --window-position={1},{2} --window-size={3},{4} {5}" +
-            "--no-first-run --no-default-browser-check --autoplay-policy=no-user-gesture-required --disable-features=Translate {6}",
-            profile, b.X, b.Y, b.Width, b.Height, ua, app.Url);
+            "--no-first-run --no-default-browser-check --autoplay-policy=no-user-gesture-required --disable-features=Translate {6} {7}",
+            profile, b.X, b.Y, b.Width, b.Height, ua, app.Switches, app.Url);
         try { Process.Start(new ProcessStartInfo(Cfg.ChromeExe, args) { UseShellExecute = false }); }
         catch (Exception ex) { Cfg.Error(tag + "cannot start " + Cfg.ChromeExe + ": " + ex.Message); return 1; }
         // chrome.exe hands off to a new browser process and exits; find the real browser process
@@ -5441,7 +5466,7 @@ class Helper : Form {
             + " 0x" + target.ToInt64().ToString("X") + " (" + pick + ")" + at);
     }
 
-    // While the keyboard-only BackWhenTV app has focus, newly pressed buttons become its keys.
+    // While a keyboard-only app (BackWhenTV, Tubi) has focus, newly pressed buttons become its keys.
     // True when the report was used that way.
     int padHeld = 0; bool padKeysLogged = false;
     bool PadToKeys(byte[] rep) {
@@ -5449,9 +5474,11 @@ class Helper : Form {
         if (now < 0) return false;
         int pressed = now & ~padHeld; padHeld = now;
         if (pressed == 0) return false;   // checking focus lists processes: only on a press
-        if (!BackWhenApp.HasFocus()) return false;
-        foreach (var combo in PadKeys.Keys(pressed)) PadKeys.Press(combo);
-        if (!padKeysLogged) { padKeysLogged = true; Cfg.Log("controller -> keys for the BackWhenTV app"); }
+        var fg = N.GetForegroundWindow();
+        var web = fg == IntPtr.Zero ? null : WebApp.All.FirstOrDefault(a => a.BackKey != 0 && a.Window() == fg);
+        if (web == null && !BackWhenApp.HasFocus()) return false;
+        foreach (var combo in web != null ? PadKeys.Keys(pressed, web.BackKey) : PadKeys.Keys(pressed)) PadKeys.Press(combo);
+        if (!padKeysLogged) { padKeysLogged = true; Cfg.Log("controller -> keys for the " + (web != null ? web.Name : "BackWhenTV") + " app"); }
         return true;
     }
 

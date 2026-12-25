@@ -1,0 +1,33 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request and measured on the TV's own PC.
+#
+# Whether a film played is not in any log, so watching counts as a service opened from its
+# tile and kept open for two minutes or more. Prime Video needs the owner's Amazon sign-in.
+
+request = "is it possible to also add tubi and prime video? / go ahead with both"
+symptom = "Big Picture on the TV had no Tubi and no Prime Video tile (2026-12-25)."
+asked = "2026-12-25"
+# The PC with the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner watching something on each brings this about.
+case = "services_watched"
+
+run = [
+  '"{python}" "{checkout}\checks\tubi_prime.py" "{home}\AppData\Local\TvShell" --kodi "{home}\AppData\Roaming\Kodi" --since-file "{home}\TvShell\TvShell.exe"',
+]
+
+# Tubi and Prime Video, each opened from its tile and kept open two minutes or more.
+[measure.services_watched]
+min = 2
+
+# Both tiles are in Steam.
+[measure.tiles_in_steam]
+min = 2
+
+# The Kodi add-on behind the Prime Video tile is installed and enabled.
+[measure.prime_addon_enabled]
+min = 1
+
+# No tile failed to open its service.
+[measure.failed_opens]
+max = 0

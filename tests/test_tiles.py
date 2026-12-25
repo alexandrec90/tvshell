@@ -47,6 +47,17 @@ def test_every_tile_mode_is_handled_by_the_helper(tmp_path):
         assert mode in deploy.LAUNCHER_ARGS, mode
 
 
+def test_every_kodi_tile_opens_a_section_the_helper_knows():
+    # An unknown section only logs a WARN and leaves the TV on Kodi's home screen.
+    helper = (Path(__file__).resolve().parent.parent / "helper" / "TvShell.cs").read_text(
+        encoding="utf-8"
+    )
+    sections = {spec[2].split()[1] for spec in tiles.TILE_SPECS if spec[2].startswith("kodi ")}
+    assert "prime" in sections
+    for section in sections - {"tv"}:  # Live TV reopens its last channel instead
+        assert f'{{ "{section}",' in helper, section
+
+
 def test_backwhen_app_tile_needs_its_exe(tmp_path):
     assert tiles.backwhen_app_spec(tmp_path) is None
     (tmp_path / tiles.BACKWHEN_APP_DIR).mkdir()

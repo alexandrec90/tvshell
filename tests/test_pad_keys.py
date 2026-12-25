@@ -83,5 +83,16 @@ def test_unknown_report_maps_nothing(exe, report):
     assert pad_keys(exe, report) == (2, "unknown")
 
 
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [(full(right=0x04), f"{B} 08"), (full(right=0x08), f"{A} {ENTER}")],
+)
+def test_an_app_can_have_its_own_back_key(exe, report, expected):
+    run = subprocess.run(  # noqa: S603 - our own build
+        [str(exe), "pad-keys", report, "08"], check=False, capture_output=True, text=True
+    )
+    assert (run.returncode, run.stdout.strip()) == (0, expected)
+
+
 def test_pad_keys_without_a_report_is_an_error(exe):
     assert subprocess.run([str(exe), "pad-keys"], check=False).returncode == 254  # noqa: S603 - our own build
