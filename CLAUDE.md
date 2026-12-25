@@ -232,6 +232,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   add-on is installed by hand, not by the deploy. Its 1.2.4 release predates Amazon's new
   sign-in, so 1.2.5 beta 3 was installed from the author's source on 2026-12-25, which also
   signs in by a QR code scanned with a phone.
+- **What plays on Tubi and Prime Video goes to `tv-watch.log`, a line a minute** (`TvWatch`), the
+  evidence of the `tubi-prime` check: never write to it by hand. Tubi plays while its player page
+  makes sound, Prime Video while Kodi's position moves. Not by the picture: a Tubi film under DRM
+  reads as black from the screen while it plays, so a black screenshot of one is no blank film.
 - **Chrome hands off to a new browser process and exits**; the web-app launcher
   (`WebApp`, YouTube and Tubi) finds the real one by its profile path. Everywhere else the YouTube browser is also told
   apart from the person's own Chrome by that profile on its command line, never by

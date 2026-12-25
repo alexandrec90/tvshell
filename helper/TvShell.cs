@@ -2001,6 +2001,15 @@ static class DeskBlank {
         windowed = any.ToArray();
     }
 
+    // Whether this process, a browser say, is making sound, itself or through a child (MediaOnDesk).
+    public static bool Sounds(int process) {
+        int[] playing, pid, ppid; long[] start;
+        try { playing = Audio.PlayingPids(); } catch (Exception) { return false; }
+        Chains(playing, out pid, out ppid, out start);
+        var one = new[] { process };
+        return MediaOnDesk(playing, one, one, pid, ppid, start) == process;
+    }
+
     // The process table MediaOnDesk walks: every process with its parent (a Toolhelp snapshot,
     // milliseconds, where WMI takes seconds), with start times read only for the playing
     // processes and their parents up to MediaDepth; 0 where Windows will not say.
@@ -2585,6 +2594,124 @@ static class DeskVideo {
                 return 0;
             }
         } catch (FormatException) { } catch (OverflowException) { }
+        return 254;
+    }
+}
+
+// What the owner watches on Tubi and Prime Video, once a minute, in tv-watch.log: the evidence of
+// the tubi-prime check (checks/tubi_prime.py). An app left open says nothing: Tubi has shown a
+// blank film and Prime Video can sit on its sign-in. The picture cannot be asked either: a film
+// Chrome plays under DRM reads as black from the screen while it plays (Tubi, 2026-12-25). So a
+// Tubi film plays while its player page is open and its browser is making sound (a paused or blank
+// one is silent), and a Prime Video one while Kodi's position in it moves.
+static class TvWatch {
+    public const double Every = 60;
+    const int GapMs = 2000;              // between the two readings of Kodi's position
+    static int looking = 0;              // 1 while a look runs on its worker
+    static DateTime looked = DateTime.MinValue;
+    static string dir = Cfg.Dir;         // tv-watch.log's folder; the `tick` mode alone sets it
+    static string otherVideo = "";       // the last video in Kodi traced as not Prime Video's
+
+    // Pure: the film whose player page this window title names, null for any other page. Kiosk
+    // Chrome's title is the address; a preview plays on the browsing pages, never on this one.
+    public static string TubiFilm(string title) {
+        var m = System.Text.RegularExpressions.Regex.Match(title ?? "", @"tubitv\.com/ott/player/(\d+)");
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    // Pure: is this Player.GetItem answer a Prime Video title? By the add-on's own address, or by
+    // the Amazon servers its stream comes from, whichever of the two Kodi names.
+    public static bool IsPrime(string item) {
+        return System.Text.RegularExpressions.Regex.IsMatch(item ?? "", @"plugin\.video\.amazon|aiv-cdn|pv-cdn|amazonvideo");
+    }
+
+    // Pure: the position in a Player.GetProperties answer in milliseconds, -1 when it has none.
+    public static long Position(string answer) {
+        var time = System.Text.RegularExpressions.Regex.Match(answer ?? "", "\"time\":\\{([^}]*)\\}");
+        if (!time.Success) return -1;
+        long total = 0;
+        foreach (var unit in new[] { "hours:3600000", "minutes:60000", "seconds:1000", "milliseconds:1" }) {
+            var part = unit.Split(':');
+            var m = System.Text.RegularExpressions.Regex.Match(time.Groups[1].Value, "\"" + part[0] + "\":(\\d+)");
+            if (!m.Success) return -1;
+            total += long.Parse(m.Groups[1].Value) * long.Parse(part[1]);
+        }
+        return total;
+    }
+
+    public static string Sample(string service, bool playing, string title) {
+        return "service=" + service + " playing=" + (playing ? 1 : 0) + " title=" + title;
+    }
+
+    // Tubi's line, null when no film is open.
+    static string Tubi() {
+        var w = WebApp.ForMode("tubi").Window();
+        if (w == IntPtr.Zero) return null;
+        var title = new StringBuilder(256); N.GetWindowText(w, title, 256);
+        var film = TubiFilm(title.ToString());
+        if (film == null) return null;
+        uint browser; N.GetWindowThreadProcessId(w, out browser);
+        return Sample("tubi", DeskBlank.Sounds((int)browser), film);
+    }
+
+    // Prime Video's line, null when Kodi has no video of its open.
+    static string Prime(int gapMs) {
+        int player = KodiLauncher.VideoPlayer();
+        if (player < 0) return null;
+        var item = KodiLauncher.Rpc("Player.GetItem", "{\"playerid\":" + player + ",\"properties\":[\"file\",\"mediapath\"]}");
+        if (!IsPrime(item)) {
+            // Named, so a Prime Video title IsPrime does not know shows in the trace.
+            if (item != otherVideo) { otherVideo = item; Trace.Write("kodi", "a video, not Prime Video's: " + (item.Length > 400 ? item.Substring(0, 400) : item).Replace("\n", " ")); }
+            return null;
+        }
+        Func<long> at = () => Position(KodiLauncher.Rpc("Player.GetProperties", "{\"playerid\":" + player + ",\"properties\":[\"time\"]}"));
+        long first = at(); Thread.Sleep(gapMs);
+        return Sample("prime", first >= 0 && at() > first, "-");
+    }
+
+    // Once a tick; Kodi is asked on a worker, since it may take seconds to answer. Tubi's window is
+    // looked for here: WebAppLauncher.IsBrowser keeps what it found for the helper's thread alone.
+    public static void Tick(Func<bool> kodiOpen) {
+        if ((DateTime.Now - looked).TotalSeconds < Every || Interlocked.CompareExchange(ref looking, 1, 0) != 0) return;
+        looked = DateTime.Now;
+        string tubi = null; bool kodi = false;
+        try { tubi = Tubi(); kodi = kodiOpen(); }
+        finally { if (tubi == null && !kodi) Interlocked.Exchange(ref looking, 0); }
+        if (tubi == null && !kodi) return;
+        new Thread(() => {
+            try {
+                var lines = new[] { tubi, kodi ? Prime(GapMs) : null }.Where(l => l != null).ToArray();
+                if (lines.Length == 0) return;
+                Directory.CreateDirectory(dir);
+                // a line a minute, only while a film is open: years before its size matters
+                File.AppendAllText(Path.Combine(dir, "tv-watch.log"), string.Concat(lines.Select(l => DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + l + Environment.NewLine)));
+            } catch (Exception ex) { Cfg.Warn("reading what plays on the TV failed: " + ex.Message); }
+            finally { Interlocked.Exchange(ref looking, 0); }
+        }) { IsBackground = true, Name = "tv-watch" }.Start();
+    }
+
+    // `TvShell.exe tv-watch film <window title>`: prints `film=<id|->`.
+    // `TvShell.exe tv-watch sounds <pid>`: exits 1 when that browser is making sound, 0 when not.
+    // `TvShell.exe tv-watch tubi`: prints Tubi's line now, or `-`.
+    // `TvShell.exe tv-watch prime <port> <gap ms>`: prints the line for the Kodi on that port, or `-`.
+    // `TvShell.exe tv-watch tick <folder> <port>`: two ticks with a Kodi on that port, the log in
+    //     <folder>, never the real one, which is evidence.
+    // Exit 0 otherwise; 254 on bad arguments.
+    public static int Cli(string[] args) {
+        var what = args.Length > 1 ? args[1] : "";
+        int n;
+        if (what == "film" && args.Length == 3) { Console.WriteLine("film=" + (TubiFilm(args[2]) ?? "-")); return 0; }
+        if (what == "sounds" && args.Length == 3 && int.TryParse(args[2], out n)) return DeskBlank.Sounds(n) ? 1 : 0;
+        if (what == "tubi" && args.Length == 2) { Console.WriteLine(Tubi() ?? "-"); return 0; }
+        if (what == "prime" && args.Length == 4 && int.TryParse(args[2], out KodiLauncher.rpcPort) && int.TryParse(args[3], out n) && n >= 0) {
+            Console.WriteLine(Prime(n) ?? "-"); return 0;
+        }
+        if (what == "tick" && args.Length == 4 && int.TryParse(args[3], out KodiLauncher.rpcPort)) {
+            dir = args[2];
+            Tick(() => true); Tick(() => true);   // the second is within the minute: nothing more
+            while (looking != 0) Thread.Sleep(50);
+            return 0;
+        }
         return 254;
     }
 }
@@ -4072,6 +4199,7 @@ static class Program {
         if (mode == "steam-game") return SteamGame.Cli(args);
         if (mode == "desk-blank") return DeskBlank.Cli(args);
         if (mode == "desk-video") return DeskVideo.Cli(args);
+        if (mode == "tv-watch") return TvWatch.Cli(args);
         if (mode == "audio") return Audio.Cli(args);
         if (mode == "trace") return Trace.Cli(args);
         if (mode == "pad-names") return PadNames.Cli(args);
@@ -4663,10 +4791,15 @@ static class KodiLauncher {
 
     // Stops Kodi's video player, if one is playing; true when it did. Audio (radio) is left alone.
     internal static bool StopVideo() {
+        int player = VideoPlayer();
+        return player >= 0 && Rpc("Player.Stop", "{\"playerid\":" + player + "}").Contains("\"OK\"");
+    }
+
+    // The id of the player with a video in it, -1 for none.
+    internal static int VideoPlayer() {
         var m = System.Text.RegularExpressions.Regex.Match(Rpc("Player.GetActivePlayers", "{}"),
             "\\{[^{}]*\"playerid\":(\\d+)[^{}]*\"type\":\"video\"[^{}]*\\}");
-        if (!m.Success) return false;
-        return Rpc("Player.Stop", "{\"playerid\":" + m.Groups[1].Value + "}").Contains("\"OK\"");
+        return m.Success ? int.Parse(m.Groups[1].Value) : -1;
     }
 
     // `TvShell.exe stop-kodi-video <port>`: StopVideo against a Kodi on that local port, exits 1 when
@@ -4734,7 +4867,7 @@ static class KodiLauncher {
         try {
             using (var c = new System.Net.Sockets.TcpClient("127.0.0.1", rpcPort)) {
                 var s = c.GetStream(); s.ReadTimeout = 5000;
-                if (method != "Player.GetActivePlayers") Cfg.Log("kodi rpc: " + method);
+                if (!method.StartsWith("Player.Get", StringComparison.Ordinal)) Cfg.Log("kodi rpc: " + method);
                 var req = Encoding.UTF8.GetBytes("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"" + method + "\",\"params\":" + prms + "}");
                 s.Write(req, 0, req.Length);
                 var buf = new byte[1 << 20]; var sb = new StringBuilder(); int depth = 0; bool started = false;
@@ -5997,6 +6130,7 @@ class Helper : Form {
                 if (total >= 12000 && !udpWarned) { udpWarned = true; Cfg.Warn("UDP ports nearly exhausted, online games disconnect: " + Ports.Describe(owners, 5)); }
                 else if (total < 8000) udpWarned = false;
             }
+            TvWatch.Tick(() => KodiWindow() != IntPtr.Zero);
         } catch (Exception ex) { Fault("trace", ex); }
 
         Stall.Enter("the tick: the desk monitor's standby");
