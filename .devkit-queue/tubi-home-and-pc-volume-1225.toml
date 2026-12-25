@@ -1,0 +1,58 @@
+# Two changes the owner asked for and approved on 2026-12-25. The session that had them put
+# them off "until you tell me you're done with" the TV; this waits for a free TV by itself.
+when = "merged"
+on = "DESKTOP-ML5F3PJ"
+agent = """
+Make two changes to the TV helper that the owner asked for on 2026-12-25 and approved.
+First check that neither is already done or in hand: `git log origin/main`, the open PRs,
+and the trees under this checkout's `.claude/worktrees/` (the session that promised them
+was `sleepy-watching-biscuit`). Do only what is left. Ask the owner nothing: every answer
+needed is below.
+
+1. **Home in Tubi.** The owner's words: "The controller home button doesn't focus the steam
+overaly in tubi. I haven't tried with prime". Known so far: the pad reports Home, but
+Steam's `logs/webhelper.txt` has no overlay, `MainMenu` or `QuickAccess` line for those
+presses (15:09:53 to 15:10:04 that day), no `gameoverlayui` process runs, and Big Picture
+took focus at 15:09:55 and Tubi had it back by 15:09:57, cause not established. So Steam
+seems to have no overlay in Tubi's Chrome and to open its menu in Big Picture behind it.
+Read `SteamMenu.Follow` in `helper/TvShell.cs` and `trace.log` and `tv-shots/` under
+`%LOCALAPPDATA%/TvShell/` before changing anything. Two candidate fixes: Chrome switches
+that let Steam draw over it (check that a film still plays), else the helper brings Big
+Picture to the front on Home, with a sure way back to the film. Check the YouTube tile,
+which is Chrome too, and Prime Video, which is Kodi, for the same fault, and fix it there
+as well.
+
+2. **PC volume from the controller.** The owner's words: "is there a way I can control PC
+volume across all apps with controller. Maybe holding screenshot button and right stick?
+Right stick already controls volume in kodi but only kodi volume - not PC volume. It would
+also be useful if I could control volume regardless of the app focused." Build exactly
+that: holding Screenshot and moving the right stick up or down changes Windows' own volume
+whichever app has focus, on the TV or the desk, faster the further the stick is pushed,
+with Windows' volume display showing the level. The owner agreed to both side effects: "I
+never need screenshots", so turn off Steam's screenshot shortcut on that button, and "it's
+ok to stop changing kodi's volume", so the right stick stops changing Kodi's own volume.
+
+Also from the owner that day: "I had paused tubi and it resumed by itself". The cause was
+not found. The last press the helper recorded in Tubi was A at 15:31:10, the half-hourly
+deploy had restarted the helper at 15:30 and ran its tests until 15:34, and Tubi closed at
+15:56. Look for anything of the helper's that could have pressed a key in Tubi or un-paused
+it. Fix it if it is the helper's; if the evidence shows no cause, say so in the intent.
+
+Write a `checks/<id>.toml` from the owner's words for each of the two changes first, with
+`case` for what only the owner's own presses bring about. Keep `CLAUDE.md`'s rules: name no
+game, and a new helper function needs a test naming it. Do not start Kodi while the owner
+is there: they closed it on purpose. TvShell being off in Windows' Startup apps is the
+owner's choice; leave it.
+
+Write and test all the code before the first step that shows on the TV. Installing the
+helper, restarting Steam, or opening a tile shows there, so each waits for a free PC:
+`python scripts/owner_presence.py --wait-minutes 120` in devkit's checkout beside this one
+(run it in the background; exit 0 is free, 1 is in use) sees a controller or a film too.
+A merge installs the helper within the half hour, so try both changes on the TV, by keys or
+pad reports sent from a script, before you ship if the PC comes free; if it does not, ship
+the tested code and queue the try on the TV.
+
+Finished is: Home over Tubi, YouTube and Prime Video brings up Steam's menu with focus on it
+and a way back to the film, Screenshot with the right stick moves Windows' volume from any
+app, Kodi's own volume no longer moves with the stick, and both checks are on main.
+"""
