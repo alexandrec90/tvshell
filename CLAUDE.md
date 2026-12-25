@@ -2,8 +2,8 @@
 
 A TV media centre on a second display: Steam Big Picture runs full-screen on the TV,
 the desk monitor stays an ordinary desktop, and a game controller drives the TV side.
-Big Picture tiles launch Kodi (live TV, radio, CBC Gem), YouTube's TV interface and,
-optionally, BackWhenTV's Windows app and one game. The app's tile appears once its portable
+Big Picture tiles launch Kodi (live TV, radio, CBC Gem, Prime Video), YouTube's and Tubi's TV
+interfaces and, optionally, BackWhenTV's Windows app and one game. The app's tile appears once its portable
 exe is in `backwhentv-app/` in the install directory; the repository does not download it.
 BackWhenTV's web player was tried and dropped: it streams raw tape rips from the Internet
 Archive that the archive serves slower than they play, so its channels never start. Its
@@ -223,9 +223,17 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 - **The BackWhenTV app reads only the keyboard**, and Steam Input's keyboard bindings did
   not reach its web player's window either, so the helper turns controller presses into
   keys itself (`PadKeys`), only while the app has focus. Its tile keeps Steam's default
-  (key-less) layout so no press lands twice.
+  (key-less) layout so no press lands twice. Tubi's page is the same, with
+  Backspace as its back key (`WebApp.BackKey`). Tubi serves one page per make of TV, and the
+  tile opens Vizio's: Android TV's browses the same but every film is a blank screen in Chrome,
+  and a preview clip playing there is not a film playing.
+- **Prime Video is Kodi's Amazon VOD add-on** (`plugin.video.amazon-test`, from Sandmann79's
+  repository, not Amazon's): its website has no TV interface a controller could drive. The
+  add-on is installed by hand, not by the deploy. Its 1.2.4 release predates Amazon's new
+  sign-in, so 1.2.5 beta 3 was installed from the author's source on 2026-12-25, which also
+  signs in by a QR code scanned with a phone.
 - **Chrome hands off to a new browser process and exits**; the web-app launcher
-  (`WebApp`, today YouTube only) finds the real one by its profile path. Everywhere else the YouTube browser is also told
+  (`WebApp`, YouTube and Tubi) finds the real one by its profile path. Everywhere else the YouTube browser is also told
   apart from the person's own Chrome by that profile on its command line, never by
   `youtube.pid` alone: a killed launcher leaves the file behind and Windows reuses PIDs.
 - **Only the TV's own windows stay on the TV.** When the displays come back in a

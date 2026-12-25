@@ -26,6 +26,8 @@ TILE_SPECS: tuple[tuple[str, Path, str], ...] = (
     ("CBC Radio", KODI_EXE, "kodi cbcradio"),
     ("CBC Gem", KODI_EXE, "kodi gem"),
     ("YouTube", CHROME_EXE, "youtube"),
+    ("Tubi", CHROME_EXE, "tubi"),
+    ("Prime Video", KODI_EXE, "kodi prime"),
 )
 
 # Tiles this project used to install and now removes: BackWhenTV's web player, which

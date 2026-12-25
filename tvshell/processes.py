@@ -17,6 +17,7 @@ LAUNCHER_ARGS = (
     "launch-tv",
     "kodi",
     "youtube",
+    "tubi",
     "backwhen-app",
 )
 

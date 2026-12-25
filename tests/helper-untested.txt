@@ -83,7 +83,6 @@ N.MonitorId
 N.Rect
 N.WindowsOf
 PadKeys.Press
-WebApp.ForMode
 WebApp.Pid
 WebApp.Window
 WebAppLauncher.FindBrowser
