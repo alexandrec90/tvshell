@@ -56,6 +56,67 @@ def test_the_owners_dead_home(app):
     assert homes((0, app), *sorted(presses)) == (0, 1, 0)
 
 
+def tv(focus: str, *windows: tuple[str, str]) -> str:
+    """A `tv` line: what has focus, then the windows over the TV as (window, title)."""
+    places = [f'{who} Chrome_WidgetWin_1 "{title}" -3200,0 1280x768' for who, title in windows]
+    on_top = "on top x; picture black; overlay process not running"
+    return " || ".join([f"tv    focus {focus}; {on_top}", *places]) + " | helper: game on tv"
+
+
+# 2026-12-25 21:06:23: a tile's window takes focus before its page has a title, and only the `tv`
+# lines ever say what it became.
+FRESH = 'focus chrome[12264] "Untitled - Google Chrome" on tv 0x3206A6 Chrome_WidgetWin_1'
+WINDOW = "chrome[12264] 0x3206A6"
+
+
+def named(title: str) -> str:
+    return tv(f"{WINDOW} on tv", (WINDOW, f"{title} - Google Chrome"))
+
+
+@pytest.mark.parametrize("title", ["ott-vizio.tubitv.com", "YouTube on TV"])
+def test_home_after_a_fresh_launch(title):
+    launch = [(0, FRESH), (0.3, named("Untitled")), (1.3, named(title))]
+    assert homes(*launch, *home(7), (9, DEAD)) == (0, 1, 0)
+    assert homes(*launch, *home(7), (7.4, BIG_PICTURE), (9, OPEN)) == (1, 0, 0)
+
+
+def test_home_before_the_page_has_a_title():
+    assert homes((0, FRESH), *home(0.2), (2.5, DEAD)) == (0, 1, 0)
+
+
+def test_a_window_stays_the_app_whatever_title_its_page_takes():
+    steps = [(0, FRESH), (1, named("ott-vizio.tubitv.com")), (2, named("Casino"))]
+    assert homes(*steps, *home(7), (9, DEAD)) == (0, 1, 0)
+
+
+def test_another_chrome_window_on_the_tv_is_no_tv_app():
+    assert homes((0, FRESH), (1, named("A document")), *home(7), (9, DEAD)) == (0, 0, 0)
+    # Nor is one in front of Tubi.
+    other = ("chrome[5] 0x9", "A document - Google Chrome")
+    both = tv("chrome[5] 0x9 on tv", other, (WINDOW, "ott-vizio.tubitv.com - Google Chrome"))
+    assert homes((0, both), *home(7), (9, DEAD)) == (0, 0, 0)
+
+
+def test_the_app_had_focus_as_the_helper_started():
+    # A deploy with Tubi open: no focus change to report, so only the `tv` line says so.
+    assert homes((0, named("ott-vizio.tubitv.com")), *home(7), (9, DEAD)) == (0, 1, 0)
+    kodi = tv("kodi[2] 0x2 on tv")
+    assert homes((0, kodi), *home(1), (1.5, IN_KODI)) == (1, 0, 0)
+
+
+def test_a_launch_before_the_install_is_remembered():
+    lines = trace((0, FRESH), (1, named("YouTube on TV")), *home(60), (62, DEAD), (90, END))
+    assert tv_pad.homes(lines, START + timedelta(seconds=30))["home_without_menu"] == 1
+
+
+def test_a_tv_line_with_the_desk_in_use_ends_the_use():
+    desk = tv("Code[7] 0x7 on desk", (WINDOW, "ott-vizio.tubitv.com - Google Chrome"))
+    launch = [(0, FRESH), (1, named("ott-vizio.tubitv.com"))]
+    assert homes(*launch, *home(7), (8, desk)) == (0, 0, 0)
+    switching = tv("no window", (WINDOW, "ott-vizio.tubitv.com - Google Chrome"))
+    assert homes(*launch, *home(7), (8, switching)) == (0, 1, 0)
+
+
 def test_the_menu_in_big_picture_with_focus():
     assert homes((0, TUBI), *home(1), (1.5, BIG_PICTURE), (1.8, OPEN), (4, TUBI)) == (1, 0, 0)
 
