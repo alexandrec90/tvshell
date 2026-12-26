@@ -187,6 +187,8 @@ class FakeDeploy:
         # Never the real Kodi's: no database here unless a test makes one.
         self.slyguy_db = tmp_path / "slyguy" / "settings.db"
         monkeypatch.setattr(deploy.slyguy, "default_db", lambda: self.slyguy_db)
+        self.kodi_profile = tmp_path / "kodi" / "userdata"
+        monkeypatch.setattr(deploy.kodi_keymap, "default_profile", lambda: self.kodi_profile)
         # Nor the real Equalizer APO's: no config here unless a test makes one.
         self.speaker_config = tmp_path / "EqualizerAPO" / "config.txt"
         monkeypatch.setattr(deploy.speaker, "CONFIG", self.speaker_config)
@@ -424,6 +426,36 @@ def test_main_writes_the_speaker_chain_even_with_nothing_to_install(monkeypatch,
     assert fake.main("--if-stale", "--no-drill") == 0
     assert fake.calls == done, "nothing installed"
     assert deploy.speaker.section(fake.speaker_config.read_text()) == deploy.speaker.CHAIN
+
+
+def test_main_keeps_the_kodi_keymap_even_with_nothing_to_install(monkeypatch, tmp_path, capsys):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    assert fake.main("--no-drill") == 0
+    assert "Kodi keymap" not in capsys.readouterr().out, "no Kodi: nothing written, nothing said"
+    fake.kodi_profile.mkdir(parents=True)
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert (fake.kodi_profile / "keymaps" / deploy.kodi_keymap.NAME).exists()
+    assert "Kodi keymap written" in capsys.readouterr().out
+
+
+def test_main_installs_when_the_kodi_keymap_cannot_be_written(monkeypatch, tmp_path, capsys):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+
+    def denied(_profile):
+        raise PermissionError("access is denied")
+
+    monkeypatch.setattr(deploy.kodi_keymap, "ensure", denied)
+    assert fake.main("--no-drill") == 0
+    assert fake.installed.read_bytes() == b"new"
+    assert "Kodi keymap: could not write" in capsys.readouterr().out
+
+
+def test_keep_kodi_keymap_says_nothing_when_it_held(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(deploy.kodi_keymap, "default_profile", lambda: tmp_path)
+    deploy.keep_kodi_keymap()
+    assert "Kodi keymap written" in capsys.readouterr().out
+    deploy.keep_kodi_keymap()
+    assert capsys.readouterr().out == ""
 
 
 def test_keep_speaker_chain_says_nothing_when_it_held(monkeypatch, capsys):

@@ -1,0 +1,33 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request and measured on the TV's own PC, on their own presses.
+#
+# Each use of Screenshot and the right stick is counted by Windows' own volume, read back before
+# and after it, whichever app had focus; a push the helper never took up counts as stuck.
+
+request = "is there a way I can control PC volume across all apps with controller. Maybe holding screenshot button and right stick? Right stick already controls volume in kodi but only kodi volume - not PC volume. It would also be useful if I could control volume regardless of the app focused. / I never need screenshots. And, yes, it's ok to stop changing kodi's volume."
+symptom = "Nothing on the controller changed Windows' volume; the right stick changed Kodi's own, in Kodi alone, and the Screenshot button took a screenshot (2026-12-25)."
+asked = "2026-12-25"
+# The PC with the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner holding the button and pushing the stick brings this about.
+case = "volume_uses"
+
+run = [
+  '"{python}" "{checkout}\checks\tv_pad.py" volume "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe" --kodi "C:\Program Files\Kodi\system\keymaps" "{home}\AppData\Roaming\Kodi\userdata\keymaps" --steam "C:\Program Files (x86)\Steam"',
+]
+
+# Windows' volume moved.
+[measure.volume_uses]
+min = 1
+
+# And never stayed where it was with the stick pushed, except at its own end.
+[measure.volume_stuck]
+max = 0
+
+# The right stick changes Kodi's own volume on no screen.
+[measure.kodi_stick_bindings]
+max = 0
+
+# The Screenshot button takes no screenshot, in any of Steam's layouts for this controller.
+[measure.steam_screenshot_layouts]
+max = 0

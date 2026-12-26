@@ -1217,9 +1217,12 @@ static class PadKeys {
         return keys;
     }
 
-    public static void Press(byte[] combo) {
-        foreach (var vk in combo) N.keybd_event(vk, 0, 0, UIntPtr.Zero);
-        for (int i = combo.Length - 1; i >= 0; i--) N.keybd_event(combo[i], 0, 2 /*KEYEVENTF_KEYUP*/, UIntPtr.Zero);
+    // `scan`: each key's scan code, when the window needs them, and the combination held 60 ms. Steam's
+    // does: on 2026-12-25 Ctrl+1 without them, sent twice with Big Picture in focus, opened no menu.
+    public static void Press(byte[] combo, byte[] scan = null) {
+        for (int i = 0; i < combo.Length; i++) N.keybd_event(combo[i], scan == null ? (byte)0 : scan[i], 0, UIntPtr.Zero);
+        if (scan != null) Thread.Sleep(60);
+        for (int i = combo.Length - 1; i >= 0; i--) N.keybd_event(combo[i], scan == null ? (byte)0 : scan[i], 2 /*KEYEVENTF_KEYUP*/, UIntPtr.Zero);
     }
 
     // `TvShell.exe pad-keys <hex report> [<back key, hex>]`: prints Buttons and the keys for them (as if all were
@@ -1535,15 +1538,22 @@ static class SteamMenu {
     // `game`, the game's pid: when Steam writes nothing within the two seconds but leaves its UI
     // open in the game (OpenOverlay), the menu is there. On 2026-12-11 16:42 Home over YouTube
     // wrote nothing at all ten times over, with Steam's UI open in the game behind it since 16:39:36.
-    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false, int offTvApp = 0, int game = 0) {
+    // `tvApp`, the focused window when it is a TV app's, and `bigPicture`, Big Picture's: when Steam
+    // showed no overlay and none draws over that app, its menu is in Big Picture, behind the app
+    // (BigPictureMenu). With no game either, no overlay's line can come: 0.3 s is enough to wait.
+    public static string Follow(Rectangle tv, string log = null, long from = -1, bool wait = false, int offTvApp = 0, int game = 0, IntPtr tvApp = default(IntPtr), IntPtr bigPicture = default(IntPtr)) {
         if (log == null) log = SteamLog();
         if (from < 0) { try { from = new FileInfo(log).Length; } catch (Exception) { from = -1; } }
         if (log == null || from < 0) { Trace.Write("home", "left: Steam's webhelper.txt not found"); return "left: Steam's webhelper.txt not found"; }
         Func<string> work = () => {
             string said;
             try {
-                int overlay = 0; bool wrote = false;
-                for (int i = 0; i < 20 && overlay == 0; i++) {
+                int overlay = 0; bool wrote = false, undrawn = false;
+                if (tvApp != IntPtr.Zero && bigPicture != IntPtr.Zero) {
+                    uint pid; N.GetWindowThreadProcessId(tvApp, out pid);
+                    undrawn = OverlaysOf((int)pid).Length == 0;
+                }
+                for (int i = 0; i < (undrawn && game == 0 ? 3 : 20) && overlay == 0; i++) {
                     Thread.Sleep(100);
                     using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                         if (s.Length <= from) continue;
@@ -1576,7 +1586,8 @@ static class SteamMenu {
                 });
                 bool offTv = false;
                 if (w == IntPtr.Zero && app != 0 && app == offTvApp) { w = windows.FirstOrDefault(); offTv = w != IntPtr.Zero; }
-                if (overlay == 0) said = "left: Steam showed no overlay within 2 s (a menu closing)";
+                if (overlay == 0 && undrawn && !wrote) said = BigPictureMenu.Over(tvApp, bigPicture, log, from);
+                else if (overlay == 0) said = "left: Steam showed no overlay within 2 s (a menu closing)";
                 else if (w == IntPtr.Zero) said = "left: Steam's menu is in overlay " + overlay + " for pid " + app + ", which has no window " + (app == offTvApp ? "at all" : "on the TV");
                 else if (N.GetForegroundWindow() == w) said = "left: Steam's menu is in " + TvView.Who(w, tv) + ", which has focus";
                 else {
@@ -1622,6 +1633,378 @@ static class SteamMenu {
     public static int TargetCli(string[] args) {
         if (args.Length != 2) return 254;
         Console.WriteLine(OverlayTarget(args[1]));
+        return 0;
+    }
+}
+
+// Home over a TV app Steam does not draw its menu in: Tubi and YouTube, whose Chrome has no
+// gameoverlayui process. Steam then opens the menu in Big Picture, which is behind the app: on
+// 2026-12-25 15:09:53 Home over Tubi did nothing anyone could see, and Steam wrote the menu as
+// shown (MainMenu_uid67 WasHidden 0) only at 15:56:08, the second Tubi closed. So the helper brings
+// Big Picture to the front with its menu open, and gives the TV back to the app when that menu is
+// closed with Home or B. A picked something in it: Big Picture stays, and Home twice (the menu
+// open, then closed) is the way back from any page of it.
+static class BigPictureMenu {
+    public enum Act { Wait = 0, Open = 1, Back = 2, Stay = 3 }
+    public const int Unknown = -1, Closed = 0, Shown = 1;
+    const double OpenAfter = 1.5;     // seconds for Steam's own menu to show before the keyboard's Ctrl+1 opens it
+    const double AwayFor = 3;         // seconds of focus elsewhere before it is somebody else's TV again
+
+    static readonly System.Text.RegularExpressions.Regex MainMenu =
+        new System.Text.RegularExpressions.Regex(@"MainMenu_uid(\d+)-'[^']*': WasHidden ([01])");
+
+    // Pure: Big Picture's menu by its last line in `text` (Steam's webhelper.txt since some point):
+    // Shown, Closed, or Unknown with no line of it. A game's overlay has a MainMenu view too, told
+    // apart by `whole`, the log from Steam's start (SteamMenu.MenuOverlays).
+    public static int State(string text, string whole) {
+        int state = Unknown;
+        Dictionary<string, int> overlays = null;
+        foreach (System.Text.RegularExpressions.Match m in MainMenu.Matches(text ?? "")) {
+            if (overlays == null) overlays = SteamMenu.MenuOverlays(whole);
+            if (!overlays.ContainsKey(m.Groups[1].Value)) state = m.Groups[2].Value == "0" ? Shown : Closed;
+        }
+        return state;
+    }
+
+    // Pure. `menu`: State now. `wasOpen`: it was seen open since the last Stay. `tried`: opening it
+    // needs no more trying. `seconds`: since Big Picture was brought forward. `last`: the button
+    // pressed last (Pad).
+    public static Act Plan(int menu, bool wasOpen, bool tried, double seconds, string last) {
+        if (menu == Shown) return Act.Wait;
+        if (wasOpen) return last == "A" ? Act.Stay : Act.Back;
+        return !tried && seconds >= OpenAfter ? Act.Open : Act.Wait;
+    }
+
+    // What the controller did last, for Plan and for telling Home alone from Home held with
+    // something else (Steam's own shortcuts, Home and the left stick for the volume).
+    public static volatile string Last = "";
+    public static volatile bool HomeDown = false, HomeAlone = true;
+    static HashSet<string> down = new HashSet<string>();
+    static readonly HashSet<string> Moves = new HashSet<string>(new[] { "Up", "Down", "Left", "Right" });
+    // `held` as PadNames.Of writes it.
+    public static void Pad(string held) {
+        var now = new HashSet<string>(held.Split(new[] { '+' }, StringSplitOptions.RemoveEmptyEntries));
+        foreach (var b in now)
+            if (!down.Contains(b) && !Moves.Contains(b) && b.IndexOf('-') < 0) Last = b;
+        bool home = now.Contains("Home");
+        if (home) HomeAlone = (HomeAlone || !HomeDown) && now.Count == 1;
+        HomeDown = home;
+        down = now;
+    }
+
+    static string Read(string log, long from) {
+        using (var s = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+            if (s.Length < from) from = 0;   // Steam started a new log
+            s.Seek(from, SeekOrigin.Begin);
+            using (var r = new StreamReader(s)) return r.ReadToEnd();
+        }
+    }
+
+    static int active = 0;
+    // Home was pressed over `app`, which Steam does not draw in: Big Picture (`bp`) to the front, and
+    // the way back watched for on a thread of its own. `log`: Steam's webhelper.txt, read from `from`,
+    // its length when Home went down. Returns what it did, for the trace.
+    public static string Over(IntPtr app, IntPtr bp, string log, long from) {
+        for (int i = 0; i < 100 && HomeDown; i++) Thread.Sleep(50);   // Steam acts when Home is let go
+        if (!HomeAlone) return "left: Home was held with something else";
+        if (Interlocked.CompareExchange(ref active, 1, 0) != 0) return "left: Big Picture is already being brought forward";
+        bool ok = N.Focus(bp);
+        if (!ok) {
+            Interlocked.Exchange(ref active, 0);
+            Cfg.Warn("Home: Windows refused to focus Big Picture over the TV app, where Steam opened its menu");
+            return "could not focus Big Picture";
+        }
+        Cfg.Log("Home: Steam cannot draw its menu in the TV app -> brought Big Picture, which has it, to the front");
+        new Thread(() => {
+            try {
+                string whole = null;   // megabytes: read once, and only when there is a menu's line to place
+                var up = Stopwatch.StartNew();
+                Func<int> menu = () => {
+                    var since = Read(log, from);
+                    bool none = !MainMenu.IsMatch(since);
+                    if (none && up.Elapsed.TotalSeconds < OpenAfter) return Unknown;
+                    if (whole == null) whole = Read(log, 0);
+                    // No line since: the menu is as it was before, and one left open then would only
+                    // be closed by Ctrl+1, as on 2026-12-25 at 21:00:37.
+                    return State(none ? whole : since, whole);
+                };
+                var said = Watch(menu, () => Last, () => Where(app, bp),
+                    () => PadKeys.Press(new byte[] { 0x11, 0x31 }, new byte[] { 0x1D, 0x02 }), () => N.Focus(app), s => Trace.Write("home", s), 100);
+                Trace.Write("home", said);
+                Cfg.Log("Home: " + said);
+            } catch (Exception ex) { Cfg.Warn("Home: watching Big Picture's menu failed: " + ex.Message); }
+            finally { Interlocked.Exchange(ref active, 0); }
+        }) { IsBackground = true, Name = "Big Picture's menu" }.Start();
+        return "brought Big Picture to the front, over the TV app Steam cannot draw its menu in";
+    }
+
+    // Which window has focus: 0 Big Picture (or none, a switch under way), 1 the app, 2 neither;
+    // 3: the app is gone.
+    static int Where(IntPtr app, IntPtr bp) {
+        if (!N.IsWindow(app)) return 3;
+        var fg = N.GetForegroundWindow();
+        return fg == app ? 1 : fg == bp || fg == IntPtr.Zero ? 0 : 2;
+    }
+
+    // The loop behind Over, its eyes and hands passed in so the tests can stand in for Steam:
+    // `menu` State, `last` the last button, `where` Where, `open` opens the menu, `back` focuses the
+    // app. Ends with the app in front again, gone, or the focus taken elsewhere; returns which.
+    static string Watch(Func<int> menu, Func<string> last, Func<int> where, Action open, Func<bool> back, Action<string> note, int pause) {
+        bool wasOpen = false, tried = false; var clock = Stopwatch.StartNew(); double away = -1;
+        for (; ; Thread.Sleep(pause)) {
+            int at = where();
+            if (at == 3) return "the TV app closed under Big Picture";
+            if (at == 1) return "the TV app has focus again";
+            double now = clock.Elapsed.TotalSeconds;
+            if (at == 2) {
+                if (away < 0) away = now;
+                if (now - away >= AwayFor) return "focus left Big Picture for another window";
+                continue;
+            }
+            away = -1;
+            int state = menu();
+            if (state == Shown && !wasOpen) { wasOpen = tried = true; note("Steam's menu is open in Big Picture, which has focus"); }
+            var act = Plan(state, wasOpen, tried, now, last());
+            if (act == Act.Open) { tried = true; note("Big Picture came up with its menu closed -> Ctrl+1 to open it"); open(); }
+            else if (act == Act.Stay) { wasOpen = false; note("something was picked in Steam's menu -> Big Picture stays"); }
+            else if (act == Act.Back) return back() ? "Steam's menu closed -> focused the TV app again" : "Steam's menu closed, but Windows refused to focus the TV app";
+        }
+    }
+
+    // `TvShell.exe big-picture-menu state <text file> <whole file>`: prints State, exits 0.
+    // `TvShell.exe big-picture-menu pad <held>...`: each a PadNames line, "-" for none; prints
+    // Last and HomeAlone after them, exits 0.
+    // `TvShell.exe big-picture-menu watch <step>...`: Watch over steps `<menu>,<last>,<where>`, one a
+    // look, the last repeated; prints what it opened and focused, then what it returned; exits 0.
+    // 254 on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length == 4 && args[1] == "state") {
+            try { Console.WriteLine(State(File.ReadAllText(args[2]), File.ReadAllText(args[3]))); } catch (Exception) { return 254; }
+            return 0;
+        }
+        if (args.Length > 2 && args[1] == "pad") {
+            foreach (var held in args.Skip(2)) Pad(held == "-" ? "" : held);
+            Console.WriteLine(Last + " " + (HomeAlone ? "alone" : "with others"));
+            return 0;
+        }
+        if (args.Length > 2 && args[1] == "watch") {
+            var steps = args.Skip(2).Select(a => a.Split(',')).ToArray();
+            int menu, where;
+            if (steps.Any(s => s.Length != 3 || !int.TryParse(s[0], out menu) || !int.TryParse(s[2], out where))) return 254;
+            int i = -1;
+            Console.WriteLine(Watch(() => int.Parse(steps[i][0]), () => steps[i][1],
+                () => { i = Math.Min(i + 1, steps.Length - 1); return int.Parse(steps[i][2]); },
+                () => Console.WriteLine("open"), () => { Console.WriteLine("back"); return true; }, s => { }, 20));
+            return 0;
+        }
+        // `TvShell.exe big-picture-menu over <log> <held>...`: Over with no windows after those
+        // buttons; prints what it says. `TvShell.exe big-picture-menu where <app> <bp>`: Where.
+        if (args.Length > 3 && args[1] == "over") {
+            foreach (var held in args.Skip(3)) Pad(held == "-" ? "" : held);
+            Console.WriteLine(Over(IntPtr.Zero, IntPtr.Zero, args[2], 0));
+            return 0;
+        }
+        long app, bp;
+        // `TvShell.exe big-picture-menu real <app window>`: Over on the real windows and Steam's own
+        // log, as Home over that app does it, until it ends (a minute at most). It shows on the TV,
+        // so no test runs it.
+        if (args.Length == 3 && args[1] == "real" && long.TryParse(args[2], out app)) {
+            var log = SteamMenu.SteamLog(); var windows = Helper.BigPictureWindows();
+            if (log == null || windows.Count == 0) { Console.WriteLine("no Steam log or no Big Picture"); return 1; }
+            Console.WriteLine(Over(new IntPtr(app), windows[0], log, new FileInfo(log).Length));
+            for (int i = 0; i < 600 && Thread.VolatileRead(ref active) != 0; i++) Thread.Sleep(100);
+            Trace.Flush(2000);
+            return 0;
+        }
+        if (args.Length == 4 && args[1] == "where" && long.TryParse(args[2], out app) && long.TryParse(args[3], out bp)) {
+            Console.WriteLine(Where(new IntPtr(app), new IntPtr(bp)));
+            return 0;
+        }
+        return 254;
+    }
+}
+
+// Windows' own volume from the controller: Screenshot held and the right stick pushed up or down,
+// whichever app has focus (the owner, 2026-12-25). Each step is the volume key's 2 %, sent to
+// Windows' shell as an app command from the helper's own window, so no app can take it for itself
+// as Kodi does a volume key, and Windows shows its own volume display.
+static class PadVolume {
+    const int Slowest = 400, Fastest = 50;   // milliseconds between two steps: 5 % to 40 % a second
+    const int Stale = 1500;                  // a controller that went away mid-push stops after this
+
+    // Pure: how far the right stick is pushed with Screenshot held, 1 fully up to -1 fully down; 0
+    // without Screenshot or with the stick at rest; null for a report that says nothing of it.
+    public static double? Push(byte[] rep) {
+        if (rep == null || rep.Length < 12 || (rep[0] != 0x30 && rep[0] != 0x3F)) return null;
+        bool full = rep[0] == 0x30;
+        if (((full ? rep[4] : rep[2]) & 0x20) == 0) return 0;
+        // Full: 12 bits, up is more. Simple: 16 bits, down is more.
+        double y = full ? ((rep[10] >> 4) | (rep[11] << 4)) - 2048 : (32768 - (rep[10] | (rep[11] << 8))) / 16.0;
+        double far = Math.Min(1, (Math.Abs(y) - 500) / 900);
+        return far <= 0 ? 0 : y > 0 ? far : -far;
+    }
+
+    // Pure: milliseconds from one step to the next at that push: less the further it is pushed.
+    public static int Every(double push) { return (int)Math.Round(Slowest - (Slowest - Fastest) * Math.Abs(push)); }
+
+    // Pure: whether a press is only this one's stick, so it moves no focus: with the right stick put
+    // back to its centre in both reports it is no press.
+    public static bool Takes(byte[] prev, byte[] rep) {
+        double? push = Push(rep);
+        if (push == null || rep[0] != 0x30 || (rep[4] & 0x20) == 0) return false;
+        return Pad.Pressed(prev, rep) && !Pad.Pressed(Centred(prev), Centred(rep));
+    }
+    static byte[] Centred(byte[] rep) {
+        if (rep == null || rep.Length < 12 || rep[0] != 0x30) return rep;
+        var c = (byte[])rep.Clone();
+        c[9] = 0; c[10] = 0x08; c[11] = 0x80;
+        return c;
+    }
+
+    static readonly object gate = new object();
+    static double push = 0; static DateTime heard = DateTime.MinValue;
+    static readonly AutoResetEvent started = new AutoResetEvent(false);
+    public static void On(byte[] rep) {
+        var p = Push(rep);
+        if (p == null) return;
+        bool start;
+        lock (gate) { start = push == 0 && p.Value != 0; push = p.Value; heard = DateTime.Now; }
+        if (start) started.Set();
+    }
+    static double Now() { lock (gate) return (DateTime.Now - heard).TotalMilliseconds > Stale ? 0 : push; }
+
+    // Steps until the stick is let go: one at once, then one every Every(push). Returns how many.
+    static int Use(Func<double> now, Action<bool> step) {
+        int steps = 0; var since = Stopwatch.StartNew();
+        for (double p = now(); p != 0; p = now()) {
+            if (steps == 0 || since.ElapsedMilliseconds >= Every(p)) { since.Restart(); step(p > 0); steps++; }
+            Thread.Sleep(10);
+        }
+        return steps;
+    }
+
+    // One step of Windows' volume, through `window` (any of this process's): its default handling of
+    // WM_APPCOMMAND hands it to the shell, which moves the volume and shows it.
+    static void Step(IntPtr window, bool up) {
+        N.PostMessage(window, 0x0319 /*WM_APPCOMMAND*/, window, new IntPtr((up ? 10 : 9) << 16));
+    }
+
+    // `focus` names the focused window for `sink`'s line, one a use: what it was, what it is now.
+    public static void Start(IntPtr window, Func<string> focus, Action<string> sink) {
+        new Thread(() => {
+            while (true) {
+                started.WaitOne();
+                try {
+                    int before = Audio.Volume(); var where = focus();
+                    int ups = 0, steps = Use(Now, up => { Step(window, up); if (up) ups++; });
+                    if (steps == 0) continue;
+                    Thread.Sleep(300);   // the shell takes the last step
+                    sink(before + " -> " + Audio.Volume() + " %, " + ups + " steps up and " + (steps - ups) + " down, focus " + where);
+                } catch (Exception ex) { Cfg.Warn("the volume from the controller failed: " + ex.Message); }
+            }
+        }) { IsBackground = true, Name = "volume" }.Start();
+    }
+
+    // `TvShell.exe pad-volume push <report hex>`: prints Push in percent and Every, or "unknown".
+    // `TvShell.exe pad-volume takes <prev hex|-> <report hex>`: exits 1 when Takes, 0 when not.
+    // `TvShell.exe pad-volume use <ms> <report hex>...`: the reports, `ms` apart, through On and Use;
+    // prints each step (+ or -). `TvShell.exe pad-volume sent <report hex>`: that report held for
+    // 300 ms, through Start, into a window that keeps the commands from Windows; prints each
+    // command and then the line for the trace. `TvShell.exe pad-volume real <up|down>`: one step of
+    // Windows' own volume, printing it before and after; no test runs it. Each exits 0 but takes;
+    // 254 on bad arguments.
+    sealed class Catcher : Form {
+        protected override void WndProc(ref Message m) {
+            if (m.Msg == 0x0319) Console.WriteLine("command " + (m.LParam.ToInt64() >> 16)); else base.WndProc(ref m);
+        }
+    }
+    public static int Cli(string[] args) {
+        if (args.Length < 3) return 254;
+        if (args[1] == "push" && args.Length == 3) {
+            var p = Push(Pad.Hex(args[2]));
+            Console.WriteLine(p == null ? "unknown" : Math.Round(p.Value * 100) + " " + Every(p.Value));
+            return 0;
+        }
+        if (args[1] == "takes" && args.Length == 4) return Takes(args[2] == "-" ? null : Pad.Hex(args[2]), Pad.Hex(args[3])) ? 1 : 0;
+        int ms;
+        if (args[1] == "use" && args.Length > 3 && int.TryParse(args[2], out ms)) {
+            var reports = args.Skip(3).Select(Pad.Hex).ToArray();
+            var feeder = new Thread(() => { foreach (var r in reports) { On(r); Thread.Sleep(ms); } }) { IsBackground = true };
+            feeder.Start();
+            var steps = new System.Text.StringBuilder();
+            while (started.WaitOne(ms * reports.Length + 200)) Use(Now, up => steps.Append(up ? '+' : '-'));
+            Console.WriteLine(steps);
+            return 0;
+        }
+        if (args[1] == "sent" && args.Length == 3) {
+            using (var form = new Catcher { ShowInTaskbar = false }) {
+                string line = null;
+                Start(form.Handle, () => "a test", s => line = s);
+                var clock = Stopwatch.StartNew(); bool released = false;
+                while (line == null && clock.ElapsedMilliseconds < 5000) {
+                    if (clock.ElapsedMilliseconds < 300) On(Pad.Hex(args[2]));
+                    else if (!released) { released = true; On(new byte[] { 0x30, 0, 0, 0, 0, 0, 0, 0x08, 0x80, 0, 0x08, 0x80 }); }
+                    Application.DoEvents(); Thread.Sleep(10);
+                }
+                Console.WriteLine(line ?? "nothing");
+            }
+            return 0;
+        }
+        if (args[1] == "real" && (args[2] == "up" || args[2] == "down")) {
+            using (var form = new Form { ShowInTaskbar = false }) {
+                int before = Audio.Volume();
+                Step(form.Handle, args[2] == "up");
+                for (int i = 0; i < 50; i++) { Application.DoEvents(); Thread.Sleep(10); }
+                Console.WriteLine(before + " " + Audio.Volume());
+            }
+            return 0;
+        }
+        return 254;
+    }
+}
+
+// Steam's screenshot off the Switch controller's Screenshot button, which the volume uses (the
+// owner, 2026-12-25: "I never need screenshots"). A tile without a layout of its own gets Steam's
+// template, which binds it; so do two of this PC's own layouts. A Steam update puts its template
+// back, so this runs at every start. A layout with something else on the button is left alone.
+static class ScreenshotButton {
+    const string Shot = "controller_action SCREENSHOT", Nothing = "controller_action empty_binding";
+    static readonly System.Text.RegularExpressions.Regex Bound = new System.Text.RegularExpressions.Regex(
+        "(\"button_capture\"(?:(?!\"button_)[\\s\\S])*?)(\\t{0,3})([\\t ]*\"binding\"[\\t ]+\")" + Shot);
+
+    // Pure: `text`, a controller layout, with Screenshot's screenshots unbound. The three characters
+    // more that takes come off the line's own indentation: Steam checks its files' sizes.
+    public static string Without(string text) {
+        for (string next; ; text = next) {
+            next = Bound.Replace(text, m => m.Groups[1].Value + m.Groups[3].Value + Nothing, 1);
+            if (next == text) return text;
+        }
+    }
+
+    // The layouts under Steam's folder that Without changes, rewritten; returns how many.
+    public static int Clear(string steam) {
+        var files = new List<string>();
+        var templates = Path.Combine(steam, @"controller_base\templates");
+        if (Directory.Exists(templates)) files.AddRange(Directory.GetFiles(templates, "controller_switch_pro*.vdf"));
+        var own = Path.Combine(steam, @"steamapps\common\Steam Controller Configs");
+        if (Directory.Exists(own)) files.AddRange(Directory.GetFiles(own, "controller_switch_pro.vdf", SearchOption.AllDirectories));
+        int changed = 0;
+        var bytes = System.Text.Encoding.GetEncoding(28591);   // one character a byte: nothing else moves
+        foreach (var f in files) {
+            try {
+                var was = File.ReadAllText(f, bytes); var now = Without(was);
+                if (now == was) continue;
+                File.WriteAllText(f, now, bytes); changed++;
+                Cfg.Log("Screenshot button: Steam's screenshot taken off it in " + f);
+            } catch (Exception ex) { Cfg.Warn("Screenshot button: cannot change " + f + ": " + ex.Message); }
+        }
+        return changed;
+    }
+    // `TvShell.exe screenshot-button <Steam folder>`: Clear; prints how many it changed, exits 0; 254
+    // on bad arguments.
+    public static int Cli(string[] args) {
+        if (args.Length != 2) return 254;
+        Console.WriteLine(Clear(args[1]));
         return 0;
     }
 }
@@ -1747,6 +2130,17 @@ static class Audio {
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDeviceEnumerator {
         [PreserveSig] int EnumAudioEndpoints(int dataFlow, uint stateMask, out IMMDeviceCollection devices);
+        [PreserveSig] int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice device);
+    }
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume {
+        [PreserveSig] int RegisterControlChangeNotify(IntPtr client);
+        [PreserveSig] int UnregisterControlChangeNotify(IntPtr client);
+        [PreserveSig] int GetChannelCount(out uint count);
+        [PreserveSig] int SetMasterVolumeLevel(float decibels, IntPtr context);
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, IntPtr context);
+        [PreserveSig] int GetMasterVolumeLevel(out float decibels);
+        [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
     }
     [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMMDeviceCollection {
@@ -1824,10 +2218,24 @@ static class Audio {
 
     static void Release(object o) { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); }
 
+    // Windows' own volume, in percent, as its volume display has it; -1 when it cannot be read.
+    public static int Volume() {
+        object enumerator = null, volume = null; IMMDevice device = null;
+        try {
+            enumerator = new MMDeviceEnumerator();
+            if (((IMMDeviceEnumerator)enumerator).GetDefaultAudioEndpoint(Render, 1 /*eMultimedia*/, out device) != 0) return -1;
+            var iid = typeof(IAudioEndpointVolume).GUID; float level;
+            if (device.Activate(ref iid, AllContexts, IntPtr.Zero, out volume) != 0) return -1;
+            return ((IAudioEndpointVolume)volume).GetMasterVolumeLevelScalar(out level) != 0 ? -1 : (int)Math.Round(level * 100);
+        } catch (Exception) { return -1; }
+        finally { Release(volume); Release(device); Release(enumerator); }
+    }
+
     // `TvShell.exe audio playing`: prints each process with an active audio session as
     // `<pid> <name>`, one a line, and exits 0; 1 when the audio service cannot be reached,
-    // 254 on bad arguments. Read-only.
+    // 254 on bad arguments. `TvShell.exe audio volume`: prints Volume, exits 0. Read-only.
     public static int Cli(string[] args) {
+        if (args.Length == 2 && args[1] == "volume") { Console.WriteLine(Volume()); return 0; }
         if (args.Length != 2 || args[1] != "playing") return 254;
         int[] pids;
         try { pids = PlayingPids(); }
@@ -4218,6 +4626,9 @@ static class Program {
         if (mode == "steam-overlay-shown") return SteamMenu.ShownCli(args);
         if (mode == "steam-overlay-target") return SteamMenu.TargetCli(args);
         if (mode == "steam-menu-follow") return SteamMenu.FollowCli(args);
+        if (mode == "big-picture-menu") return BigPictureMenu.Cli(args);
+        if (mode == "pad-volume") return PadVolume.Cli(args);
+        if (mode == "screenshot-button") return ScreenshotButton.Cli(args);
         if (mode == "steam-menu-open") return SteamMenu.OpenCli(args);
         if (mode == "steam-menu-open-for") return SteamMenu.OpenForCli(args);
         if (mode == "tile-tree") return TileTree.Cli(args);
@@ -5012,8 +5423,10 @@ static class WebAppLauncher {
         var b = tv.Bounds;
         var profile = app.Profile;
         var ua = string.IsNullOrEmpty(app.UserAgent) ? "" : "--user-agent=\"" + app.UserAgent + "\" ";
+        // CalculateNativeWinOcclusion off: with Big Picture in front for Steam's menu (BigPictureMenu)
+        // Chrome would tell the page it is hidden, and a page may stop its film for that.
         var args = string.Format("--user-data-dir=\"{0}\" --kiosk --window-position={1},{2} --window-size={3},{4} {5}" +
-            "--no-first-run --no-default-browser-check --autoplay-policy=no-user-gesture-required --disable-features=Translate {6} {7}",
+            "--no-first-run --no-default-browser-check --autoplay-policy=no-user-gesture-required --disable-features=Translate,CalculateNativeWinOcclusion {6} {7}",
             profile, b.X, b.Y, b.Width, b.Height, ua, app.Switches, app.Url);
         try { Process.Start(new ProcessStartInfo(Cfg.ChromeExe, args) { UseShellExecute = false }); }
         catch (Exception ex) { Cfg.Error(tag + "cannot start " + Cfg.ChromeExe + ": " + ex.Message); return 1; }
@@ -5198,6 +5611,9 @@ class Helper : Form {
         try { built = File.GetLastWriteTime(Application.ExecutablePath).ToString("yyyy-MM-dd HH:mm"); } catch { }
         Cfg.Log("helper started: " + Application.ExecutablePath + " built " + built + "; displays " + DisplayList());
         EnsureAddonPatches();
+        PadVolume.Start(Handle, () => Describe(N.GetForegroundWindow()), line => Trace.Write("volume", line));
+        var steamLog = SteamMenu.SteamLog();
+        if (steamLog != null) ScreenshotButton.Clear(Path.GetDirectoryName(Path.GetDirectoryName(steamLog)));
     }
 
     // An exception from a timer: full stack the first time, then at most once a minute per
@@ -5491,20 +5907,28 @@ class Helper : Form {
             }
             // Home going down: Steam opens its menu in the most recently started tile (SteamMenu).
             // Only with focus on the TV: with the desk focused Steam is not reading the controller.
+            BigPictureMenu.Pad(held);
             bool home = held.Split('+').Contains("Home");
             if (home && !homeHeld && !tvBounds.IsEmpty && FocusIsOnTv()) {
                 bool gameUp = GameWindow() != IntPtr.Zero;
-                SteamMenu.Follow(tvBounds, offTvApp: gameScreen == "desk" && gameUp ? gamePid : 0, game: gameUp ? gamePid : 0);
+                IntPtr fg = N.GetForegroundWindow(), bp = IntPtr.Zero;
+                uint fgPid; N.GetWindowThreadProcessId(fg, out fgPid);
+                bool overApp = tvApps.Any(a => a.Running && a.Proc != null && a.Proc.Id == (int)fgPid);
+                if (overApp) bp = BigPictureWindows().FirstOrDefault();
+                SteamMenu.Follow(tvBounds, offTvApp: gameScreen == "desk" && gameUp ? gamePid : 0, game: gameUp ? gamePid : 0,
+                    tvApp: overApp ? fg : IntPtr.Zero, bigPicture: bp);
             }
             homeHeld = home;
         }
+        // Screenshot held and the right stick pushed: Windows' volume, whatever has focus (PadVolume).
+        PadVolume.On(rep);
         if (GameCursor.PadUsed(rep)) lastPadUse = DateTime.Now;
         bool asKeys = PadToKeys(rep);
         if (Pad.Buttons(rep) == null) return;
-        bool pressed = Pad.Pressed(padReport, rep);
+        bool pressed = Pad.Pressed(padReport, rep), volume = PadVolume.Takes(padReport, rep);
         padReport = rep;   // kept current while the presses are keys, so no stale report reads as a press later
         if (pressed) DeskBlank.LastPad = DateTime.Now;   // Windows' idle clock does not see a controller
-        if (!pressed) return;
+        if (!pressed || volume) return;   // the volume moves no focus: whoever is at the desk keeps it
         // Every press, and what it made the helper do: "nothing works" is either no press arriving
         // or a decision here that sent it somewhere unseen, and the trace tells which.
         var fgAtPress = N.GetForegroundWindow();
@@ -5637,7 +6061,7 @@ class Helper : Form {
         return tv.Bounds.Contains(new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
     }
 
-    static List<IntPtr> BigPictureWindows() {
+    internal static List<IntPtr> BigPictureWindows() {
         var web = new HashSet<uint>(Process.GetProcessesByName("steamwebhelper").Select(p => (uint)p.Id));
         return N.WindowsOf(web.Contains, t => t == "Steam Big Picture Mode");
     }
