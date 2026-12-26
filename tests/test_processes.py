@@ -16,6 +16,13 @@ def test_deploy_uses_the_same_functions():
     assert deploy.LAUNCHER_ARGS is processes.LAUNCHER_ARGS
 
 
+def test_mode_args():
+    assert processes.mode_args('"C:\\my dir\\TvShell.exe" ') == []
+    assert processes.mode_args('"C:\\my dir\\TvShell.exe" kodi tv') == ["kodi", "tv"]
+    assert processes.mode_args("other.exe launch") is None
+    assert processes.mode_args("") is None
+
+
 def test_running_helpers_lists_only_the_helpers(monkeypatch):
     monkeypatch.setattr(
         processes,

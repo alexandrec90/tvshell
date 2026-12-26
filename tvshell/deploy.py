@@ -82,6 +82,23 @@ def is_stale(install_dir: Path, source: Path) -> bool:
     return not (install_dir / "TvShell.exe").exists() or stamp != source_digest(source)
 
 
+def install_record() -> Path:
+    """This tree's own note of the source its last deploy installed.
+
+    `SOURCE_STAMP` says what is installed now; another tree's deploy may rewrite it in the
+    minutes this one's tests take.
+    """
+    return REPO / "logs" / "deploy" / "installed.sha256"
+
+
+def was_installed() -> bool:
+    """Whether this tree's last deploy put this source in place, replaced since or not."""
+    try:
+        return install_record().read_text(encoding="utf-8") == source_digest(SOURCE)
+    except OSError:
+        return False
+
+
 def find_csc(windir: str | None = None) -> Path | None:
     """The 64-bit .NET Framework 4 C# compiler, if present."""
     root = Path(windir or os.environ.get("WINDIR", "C:/Windows"))
@@ -192,6 +209,18 @@ def build(output: Path) -> None:
         raise SystemExit(f"build failed; compiler output in {log}")
 
 
+def start_command(exe: Path) -> list[str]:
+    """What starts the installed helper: the signed-in person's shell, asked to open it. Pure.
+
+    Never the exe itself: as the deploy's child it died with the deploy. Twice on
+    2026-12-25 a deploy was ended with its process tree while its tests ran (devkit's
+    two-minute limit on a re-run, Claude Code short of memory), and the TV was left with
+    no helper. Opened by the shell, its parent is the running explorer.exe.
+    """
+    windir = Path(os.environ.get("WINDIR", "C:/Windows"))
+    return [str(windir / "explorer.exe"), str(exe)]
+
+
 def remove_asides(install_dir: Path) -> None:
     """Delete every set-aside ``TvShell.prev*.exe`` that nothing runs from any more.
 
@@ -290,6 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     # Built and judged away from the install directory, so the tests never run a helper
     # that has the real game.cfg and tv.cfg beside it.
     built = REPO / "logs" / "deploy" / "TvShell.exe"
+    install_record().unlink(missing_ok=True)
     build(built)
     # Beside the install, never before it: a fix is on the TV while its tests still run.
     tests = start_tests(built)
@@ -306,11 +336,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         install(staged, args.install_dir)
         (args.install_dir / SOURCE_STAMP).write_text(source_digest(SOURCE), encoding="utf-8")
+        install_record().write_text(source_digest(SOURCE), encoding="utf-8")
     finally:
         # The helper is already stopped: whatever happened, start the exe that is in place,
         # so a failed swap never leaves the TV without it.
         if target.exists() and wanted:
-            subprocess.Popen([str(target)], cwd=args.install_dir)  # noqa: S603 - the installed exe
+            subprocess.Popen(start_command(target))  # noqa: S603 - Windows' shell, the installed exe
     if wanted:
         print(f"installed and restarted {target}; its tests are still running", flush=True)
     else:

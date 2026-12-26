@@ -9,9 +9,11 @@ tests waits for an idle PC and for the checkout to be on `main`, and a fix for K
 crashes once sat merged and uninstalled through a day of TV watching behind both.
 
 `python -m tvshell.deploy --if-stale --no-drill`: nothing when the TV already runs this
-source, and no display drill, since someone may be watching. Exit 0 once this source is
-what is installed, red tests or verify included -- the deploy prints them and
-`scripts/e2e.py` reports them -- and non-zero only when it is not.
+source, and no display drill, since someone may be watching. Exit 0 once this source has
+been installed, red tests or verify included -- the deploy prints them and
+`scripts/e2e.py` reports them -- and non-zero only when it was not. A session trying its
+branch on the TV may replace it while the tests run: that is no failed install, and
+`scripts/e2e.py` or the next merge puts the merged helper back.
 
 Stdlib only, like the `tvshell` package it imports: the caller is the machine's Python.
 """
@@ -33,9 +35,13 @@ ARGV = ["--if-stale", "--no-drill"]
 def main(
     run: Callable[[list[str]], int] = deploy.main,
     stale: Callable[[], bool] = lambda: deploy.is_stale(deploy.INSTALL_DIR, deploy.SOURCE),
+    installed: Callable[[], bool] = deploy.was_installed,
 ) -> int:
     code = run(list(ARGV))
     if stale():
+        if installed():
+            print("deploy: installed; another deploy has since replaced it", flush=True)
+            return 0
         print("deploy: this source is still not what is installed", flush=True)
         return code or 1
     if code:

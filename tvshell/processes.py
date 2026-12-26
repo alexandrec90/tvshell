@@ -22,23 +22,29 @@ LAUNCHER_ARGS = (
 )
 
 
-def is_launcher(command_line: str) -> bool:
-    """Whether a TvShell.exe command line is a launcher (has a mode argument) rather than the helper."""
+def mode_args(command_line: str) -> list[str] | None:
+    """What follows TvShell.exe on a command line, or None when it is not on it. Pure."""
     parts = command_line.replace('"', " ").split()
-    try:
-        exe_at = next(i for i, part in enumerate(parts) if part.lower().endswith("tvshell.exe"))
-    except StopIteration:
-        return False
-    return any(arg.lower() in LAUNCHER_ARGS for arg in parts[exe_at + 1 : exe_at + 2])
+    for i, part in enumerate(parts):
+        if part.lower().endswith("tvshell.exe"):
+            return parts[i + 1 :]
+    return None
+
+
+def is_launcher(command_line: str) -> bool:
+    """Whether a TvShell.exe command line is a launcher: its mode is one a tile starts."""
+    args = mode_args(command_line) or []
+    return any(arg.lower() in LAUNCHER_ARGS for arg in args[:1])
 
 
 def helper_pids(processes: list[dict]) -> list[int]:
-    """PIDs of running helpers, from ``[{"ProcessId": .., "CommandLine": ..}]``."""
-    return [
-        p["ProcessId"]
-        for p in processes
-        if p.get("CommandLine") and not is_launcher(p["CommandLine"])
-    ]
+    """PIDs of running helpers, from ``[{"ProcessId": .., "CommandLine": ..}]``.
+
+    The helper is the exe with no argument at all, not merely "no launcher": the tests run
+    the exe in dozens of other modes, and a deploy that took one for the helper killed it,
+    failing the other deploy whose test it was (2026-12-25).
+    """
+    return [p["ProcessId"] for p in processes if mode_args(p.get("CommandLine") or "") == []]
 
 
 def running_tvshell() -> list[dict]:
