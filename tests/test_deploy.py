@@ -371,7 +371,7 @@ def test_main_runs_the_tests_on_every_deploy():
     # every deploy says what it broke.
     with pytest.raises(SystemExit):
         deploy.main(["--skip-tests"])
-    parser_flags = {"--build", "--install-dir", "--no-drill", "--if-stale"}
+    parser_flags = {"--build", "--install-dir", "--no-drill", "--if-stale", "--spare-try"}
     source = Path(deploy.__file__).read_text(encoding="utf-8")
     assert set(re.findall(r'add_argument\(\s*"(--[\w-]+)"', source)) == parser_flags
 
@@ -406,6 +406,59 @@ def test_main_if_stale_installs_once(monkeypatch, tmp_path):
     assert fake.calls == done, "the same source is not installed again"
     assert fake.main("--no-drill") == 0
     assert len(fake.calls) > len(done), "a plain deploy always installs"
+
+
+def test_live_try_ends_after_the_hold(tmp_path):
+    noon = dt.datetime(2026, 12, 25, 12, 0)
+    assert deploy.live_try(tmp_path, noon) == "", "nothing was ever tried"
+    deploy.mark_try(tmp_path, noon)
+    said = deploy.live_try(tmp_path, noon + dt.timedelta(minutes=4))
+    assert str(deploy.REPO) in said and "until 12:30" in said
+    assert deploy.live_try(tmp_path, noon + deploy.TRY_HOLD) == ""
+    assert deploy.live_try(tmp_path, noon - dt.timedelta(hours=1)) == "", "a clock set back"
+
+
+@pytest.mark.parametrize("text", ["", "not a time\nC:/tree\n", "2026-12-25T12:00:00+00:00\n"])
+def test_a_try_stamp_that_cannot_be_read_holds_nothing(tmp_path, text):
+    (tmp_path / deploy.TRY_STAMP).write_text(text, encoding="utf-8")
+    assert deploy.live_try(tmp_path, dt.datetime(2026, 12, 25, 12, 1)) == ""
+
+
+def test_record_install_marks_a_sessions_build_and_clears_the_mark_for_the_merged_one(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(deploy, "install_record", lambda: tmp_path / "installed.sha256")
+    (tmp_path / "TvShell.exe").write_bytes(b"exe")
+    now = dt.datetime.now()
+    assert deploy.reason_to_leave(tmp_path, if_stale=True, spare_try=True) == ""
+    deploy.record_install(tmp_path, merged=False, now=now)
+    assert deploy.was_installed()
+    assert "is being tried" in deploy.reason_to_leave(tmp_path, if_stale=False, spare_try=True)
+    assert "nothing to do" in deploy.reason_to_leave(tmp_path, if_stale=True, spare_try=True)
+    assert deploy.reason_to_leave(tmp_path, if_stale=False, spare_try=False) == ""
+    deploy.record_install(tmp_path, merged=True, now=now)
+    assert deploy.live_try(tmp_path, now) == ""
+
+
+def test_argument_parser_installs_over_a_try_unless_told_not_to():
+    args = deploy.argument_parser().parse_args([])
+    assert not args.spare_try and not args.if_stale
+
+
+def test_a_sessions_deploy_is_spared_by_the_merged_one_until_it_is_put_in(
+    monkeypatch, tmp_path, capsys
+):
+    """Regression (2026-12-25): a branch's helper was replaced four minutes into a live try."""
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    assert fake.main("--no-drill") == 0
+    (fake.install_dir / deploy.SOURCE_STAMP).write_text("a branch's", encoding="utf-8")
+    done = list(fake.calls)
+    assert fake.main("--if-stale", "--no-drill", "--spare-try") == 0
+    assert fake.calls == done
+    assert "not installed: " in capsys.readouterr().out
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert len(fake.calls) > len(done), "without the flag it goes in"
+    assert not (fake.install_dir / deploy.TRY_STAMP).exists(), "the merged helper is no try"
 
 
 def test_main_keeps_the_kodi_settings_even_with_nothing_to_install(monkeypatch, tmp_path, capsys):

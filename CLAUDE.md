@@ -39,7 +39,8 @@ Kodi in progress) keeps running. A deploy from a branch puts back a helper witho
 other branches merged, so devkit's scheduled job installs `origin/main`'s helper through
 `scripts/deploy.py` within the half hour of a merge, idle PC or not, from a tree of its
 own whatever branch the checkout is on; `scripts/e2e.py` installing it after its tests
-is the fallback.
+is the fallback. Both leave a session's own deploy alone for `deploy.TRY_HOLD`, half an
+hour: to try a branch on the TV for longer, deploy it again.
 
 **The speaker's sound is the repository's too** (`tvshell/speaker.py`): the Bose Revolve
 II's section of Equalizer APO's `config.txt` is `speaker.CHAIN`, and every deploy writes
@@ -389,7 +390,9 @@ python scripts/e2e.py --ci                  # the CI tier: the helper compiles a
 end the turn: its notice comes with the tests' verdict and the check that the new helper
 is installed and running, so never `sleep` and read `tvshell.log` for that. To use the new
 helper sooner, `Monitor` the deploy's output file for `installed and restarted`, printed
-before the tests end.
+before the tests end. If Claude Code stops the job "because the system is running low on
+memory", the installed helper keeps running and only the verdict is lost: deploy again in
+the foreground, with a timeout of 600000 ms, since a second background job is stopped too.
 
 ## Tooling
 
