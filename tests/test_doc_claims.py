@@ -1,4 +1,4 @@
-"""CLAUDE.md states facts about this code; hold it to them.
+"""CLAUDE.md and the helper rule state facts about this code; hold them to it.
 
 An instruction file is read as authority, so a stale command or path in it sends the next
 agent somewhere that no longer exists. These are the checkable claims.
@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-DOC = (REPO / "CLAUDE.md").read_text(encoding="utf-8")
+CLAUDE_MD = (REPO / "CLAUDE.md").read_text(encoding="utf-8")
+HELPER_RULE = (REPO / ".claude" / "rules" / "helper.md").read_text(encoding="utf-8")
+DOC = CLAUDE_MD + HELPER_RULE
 HELPER = (REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
 
 MODULES = sorted(set(re.findall(r"python -m (tvshell\.\w+)", DOC)))
@@ -27,6 +29,14 @@ CSHARP_NAMES = sorted(set(re.findall(r"`(Ensure\w+)`", DOC)))
 def test_the_doc_makes_checkable_claims():
     # Guards the regexes: if they stop matching, every parametrised test below vanishes.
     assert MODULES and PATHS and CSHARP_NAMES
+
+
+def test_the_helpers_constraints_live_in_their_own_rule():
+    # They grew CLAUDE.md past its 500 lines, so it points at them and holds none.
+    section = CLAUDE_MD.split("## What the helper does", 1)[1].split("\n## ", 1)[0]
+    assert "`.claude/rules/helper.md`" in section
+    assert "\n- " not in section
+    assert "\n- **" in HELPER_RULE
 
 
 @pytest.mark.parametrize("module", MODULES)
