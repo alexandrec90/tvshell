@@ -2,8 +2,9 @@
 the `tv-home-menu` check (`home`) and the `pad-volume` check (`volume`).
 
 Both read the helper's trace: what the controller holds (`pad`), every focus change as Windows
-reports it (`focus`), what Steam's own log said after Home (`home`), and Windows' volume read back
-before and after each use of the stick (`volume`). They print, for devkit's `acceptance.py`:
+reports it (`focus`), what has focus and the title of every window over the TV (`tv`), what Steam's
+own log said after Home (`home`), and Windows' volume read back before and after each use of the
+stick (`volume`). They print, for devkit's `acceptance.py`:
 
     home_showed_menu = <Homes over Tubi, YouTube or Kodi after which Steam's menu was up>
     home_without_menu = <Homes over one of them after which it was not>
@@ -52,15 +53,60 @@ DIRECTIONS = ("up", "down", "left", "right")
 CAPTURE_SHOT = re.compile(r'"button_capture"(?:(?!"button_)[\s\S])*?controller_action SCREENSHOT')
 
 
-def front(said: str) -> str:
-    """Which of the TV's apps a `focus` line gives focus to. Pure."""
-    if " on tv " not in said:
-        return OTHER
-    if said.startswith("chrome[") and ("tubi" in said.lower() or "YouTube" in said):
-        return CHROME
-    if said.startswith("kodi["):
-        return KODI
-    return STEAM if said.startswith("steamwebhelper[") else OTHER
+# Chrome on the TV: in a `focus` line, and among the windows a `tv` line lists.
+FOCUSED_CHROME = re.compile(r'^(chrome\[\d+\]) "(.*)" on tv (0x[0-9A-F]+)')
+CHROME_OVER_TV = re.compile(
+    r'\|\| (chrome\[\d+\]) (0x[0-9A-F]+) \S+ "(.*?)" -?\d+,-?\d+ \d+x\d+(?= |$)'
+)
+# What has focus: `focus <window> on tv 0x1 ...` and `tv focus <window> 0x1 on tv; ...`.
+FOCUS_LINE = re.compile(r'^(.+?\[\d+\])(?: ".*")? on (\S+) (0x[0-9A-F]+)')
+TV_LINE = re.compile(r"^focus (.+?\[\d+\]) (0x[0-9A-F]+) on (\w+);")
+
+
+class Windows:
+    """Which of the TV's apps has focus, by the trace's `focus` and `tv` lines.
+
+    A tile's Chrome takes focus as "Untitled", and no `focus` line follows when its page gets a
+    title: the next `tv` line has it. A window seen once as Tubi or YouTube stays that app, whatever
+    title its page takes later; an untitled one is taken for one until it has another title, since
+    nothing but a tile opens Chrome on the TV."""
+
+    def __init__(self) -> None:
+        self.apps: set[str] = set()
+        self.untitled: set[str] = set()
+        self.focus = OTHER
+
+    def titled(self, window: str, title: str) -> None:
+        if "tubi" in title.lower() or "youtube" in title.lower():
+            self.apps.add(window)
+        elif title.startswith("Untitled"):
+            self.untitled.add(window)
+        else:
+            self.untitled.discard(window)
+
+    def app(self, process: str, handle: str, where: str) -> str:
+        if where != "tv":
+            return OTHER
+        if f"{process} {handle}" in self.apps | self.untitled:
+            return CHROME
+        return {"kodi": KODI, "steamwebhelper": STEAM}.get(process.split("[")[0], OTHER)
+
+    def read(self, kind: str, said: str) -> bool:
+        """Take in one line of the trace. True when it says what has focus."""
+        if kind == "focus":
+            if chrome := FOCUSED_CHROME.match(said):
+                self.titled(f"{chrome[1]} {chrome[3]}", chrome[2])
+            line = FOCUS_LINE.match(said)
+            self.focus = self.app(line[1], line[3], line[2]) if line else OTHER
+            return True
+        if kind != "tv":
+            return False
+        for process, handle, title in CHROME_OVER_TV.findall(said):
+            self.titled(f"{process} {handle}", title)
+        line = TV_LINE.match(said)  # none while Windows is between two windows
+        if line:
+            self.focus = self.app(line[1], line[2], line[3])
+        return line is not None
 
 
 def parsed(lines: Iterable[str]) -> Iterator[tuple[datetime, str, str]]:
@@ -77,7 +123,7 @@ class Homes:
 
     def __init__(self) -> None:
         self.found = {"home_showed_menu": 0, "home_without_menu": 0, "film_not_back": 0}
-        self.focus = OTHER
+        self.windows = Windows()
         self.held = "-"
         self.over: str | None = None
         self.at = datetime.min
@@ -100,8 +146,8 @@ class Homes:
         held = said.split()[-1]
         # Home let go, pressed alone: held with something else it is one of Steam's shortcuts.
         if self.held == "Home" and held == "-" and self.over is None:
-            if self.focus in (CHROME, KODI):
-                self.over, self.at, self.steam_front = self.focus, when, False
+            if self.windows.focus in (CHROME, KODI):
+                self.over, self.at, self.steam_front = self.windows.focus, when, False
         if held == "-":
             self.held = held
         elif held != "Home" or self.held != "-":
@@ -114,10 +160,9 @@ class Homes:
             self.close(False)
         if kind == "pad":
             self.pad(when, said)
-        elif kind == "focus":
-            self.focus = front(said)
-            self.steam_front = self.steam_front or self.focus == STEAM
-            if self.over is not None and self.focus == OTHER:
+        elif self.windows.read(kind, said):
+            self.steam_front = self.steam_front or self.windows.focus == STEAM
+            if self.over is not None and self.windows.focus == OTHER:
                 self.over = None  # the desk was used meanwhile: not Home's doing
         elif kind == "home":
             if NOT_BACK in said:
@@ -134,8 +179,8 @@ def homes(lines: Iterable[str], since: datetime) -> dict[str, int]:
     for when, kind, said in parsed(lines):
         if when >= since:
             uses.step(when, kind, said)
-        elif kind == "focus":
-            uses.focus = front(said)
+        else:
+            uses.windows.read(kind, said)
     return uses.found
 
 

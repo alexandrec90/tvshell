@@ -2,7 +2,8 @@
 # written from the owner's request and measured on the TV's own PC, on their own presses.
 #
 # Every Home over Tubi, YouTube or Kodi (Prime Video and Live TV) counts, by what Steam's own log
-# said it opened and by which window Windows then says has focus.
+# said it opened and by which window Windows then says has focus. Which app a Chrome window is comes
+# from its title in any line of the trace, since a tile's window takes focus before its page has one.
 
 request = "The controller home button doesn't focus the steam overaly in tubi. I haven't tried with prime"
 symptom = "Home over Tubi showed nothing: Steam opened its menu in Big Picture, hidden behind the film (2026-12-25, 15:09:53 to 15:10:04)."
