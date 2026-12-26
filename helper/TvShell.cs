@@ -1872,7 +1872,46 @@ static class DeskBlank {
     public const double Grace = 30;   // seconds past the timeout before a still-lit display means a hold
     public const double Lead = 30;    // seconds before the timeout the second desk monitor goes
     public static bool Enabled = true;
-    public static volatile int Stage = StageNone;   // written by Begin's worker
+    static volatile int stageNow = StageNone;   // written by Begin's worker
+    // Kept on disk too: a deploy ends the helper with taskkill, so nothing it does on closing runs,
+    // and only a command from us wakes a monitor from DDC standby. On 2026-12-25 one replaced the
+    // helper with the second Dell in standby, and the owner came back to that Dell dark.
+    public static int Stage { get { return stageNow; } set { stageNow = value; Remember(StageFile, value); } }
+    static string StageFile = Path.Combine(Cfg.Dir, "desk-standby.txt");
+    static bool rememberWarned = false;
+
+    public static void Remember(string file, int stage) {
+        try { File.WriteAllText(file, stage.ToString()); }
+        catch (Exception ex) {
+            if (!rememberWarned) { rememberWarned = true; Cfg.Warn("cannot save the desk monitors' standby, so a new helper will not wake them: " + ex.Message); }
+        }
+    }
+
+    // The stage the helper before this one left: StageNone when it left none that can be read, or
+    // StageEarly with no such monitor any more (a wake nothing answers is retried for good).
+    public static int Recall(string file, bool hasEarly) {
+        string text; int stage;
+        try { text = File.ReadAllText(file).Trim(); } catch (Exception) { return StageNone; }
+        return ParseStage(text, out stage) && (stage != StageEarly || hasEarly) ? stage : StageNone;
+    }
+
+    // Power for the tick: a standby is on disk before it is sent, as the helper may be ended in
+    // between. One that is then refused is put right as Begin sets Stage; until then the worst is
+    // a wake sent to a monitor that is on.
+    static int PowerRemembered(Func<bool, int, int> power, bool early, int value) {
+        if (value == PowerStandby) Remember(StageFile, early ? StageEarly : StageAll);
+        return power(early, value);
+    }
+    public static readonly Func<bool, int, int> TickPower = (early, value) => PowerRemembered(Power, early, value);
+
+    // As the helper starts: takes over what the one before it left in standby. Sends nothing: the
+    // screens may be off, and the next input wakes the monitors through Plan as it would have.
+    public static void TakeOver(bool hasEarly) {
+        Stage = Recall(StageFile, hasEarly);
+        // checks/desk_replaced.py reads it
+        Cfg.Log("desk monitors in standby from the helper before this one: " + (Stage == StageAll ? "all" : Stage == StageEarly ? "all but the primary" : "none"));
+    }
+
     public static volatile bool DisplayOn = true;   // Windows' console display state; on at start
     public static DateTime LastPad = DateTime.MinValue;
     public static DateTime LitAt = DateTime.MinValue;   // when Windows last lit the displays, or the PC woke
@@ -2154,6 +2193,10 @@ static class DeskBlank {
     // `TvShell.exe desk-blank after <stage was> <stage left> <reading>...`: After against scripted
     //     readings, one per read, the last repeating: each monitor's state, comma-separated, or
     //     `moot`; prints `sent=<wakes sent again> said=<After's line|->`, exits 0.
+    // `TvShell.exe desk-blank remember <file> <stage>`: Remember, exits 0; `desk-blank recall <file>
+    //     <has early 0|1>`: exits with Recall's stage; `desk-blank take-over <file> <has early 0|1>`:
+    //     TakeOver on that file, exits with the stage; `desk-blank standby-killed <file> <early 0|1>`:
+    //     PowerRemembered with the process ended (exit 9) as the command would go out, none sent.
     // `TvShell.exe desk-blank read`: the live inputs, read-only; prints
     //     `power=<n> timeout=<s> idle=<s> media=<process playing on the desk|-> ... each=<EachText>`,
     //     exits 0 when a desk monitor answered DDC/CI, 255 when none did (checks/desk_media.py and
@@ -2235,6 +2278,14 @@ static class DeskBlank {
                 () => script[Math.Min(at, script.Length - 1)] == null, 0);
             Console.WriteLine("sent=" + sent + " said=" + (said ?? "-"));
             return 0;
+        }
+        int kept;
+        if (args.Length == 4 && args[1] == "remember" && ParseStage(args[3], out kept)) { Remember(args[2], kept); return 0; }
+        if (args.Length == 4 && args[1] == "recall" && (args[3] == "0" || args[3] == "1")) return Recall(args[2], args[3] == "1");
+        if (args.Length == 4 && args[1] == "take-over" && (args[3] == "0" || args[3] == "1")) { StageFile = args[2]; TakeOver(args[3] == "1"); return Stage; }
+        if (args.Length == 4 && args[1] == "standby-killed" && (args[3] == "0" || args[3] == "1")) {
+            StageFile = args[2];
+            PowerRemembered((e, v) => { Environment.Exit(9); return 1; }, args[3] == "1", PowerStandby);
         }
         if (args.Length == 2 && args[1] == "read") {
             TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));   // which displays are the desk
@@ -5197,6 +5248,7 @@ class Helper : Form {
         string built = "?";
         try { built = File.GetLastWriteTime(Application.ExecutablePath).ToString("yyyy-MM-dd HH:mm"); } catch { }
         Cfg.Log("helper started: " + Application.ExecutablePath + " built " + built + "; displays " + DisplayList());
+        DeskBlank.TakeOver(DeskBlank.HasEarly());
         EnsureAddonPatches();
     }
 
@@ -6173,7 +6225,7 @@ class Helper : Form {
                 }
                 var act = DeskBlank.Plan(idle, timeout, stage, on, gameOnDesk, media != null, hasEarly, sinceLit);
                 // on a worker: a monitor waking from standby holds DDC/CI for seconds (DeskBlank.Begin)
-                DeskBlank.Begin(act, stage, DeskBlank.Power, s => DeskBlank.Stage = s, s =>
+                DeskBlank.Begin(act, stage, DeskBlank.TickPower, s => DeskBlank.Stage = s, s =>
                     DeskBlank.After(stage, s, DeskBlank.PowerEach, () => DeskBlank.Power(false, DeskBlank.PowerOn),
                         () => !DeskBlank.DisplayOn || DeskBlank.IdleSeconds() < 60, DeskBlank.AfterPause));
             } else DeskVideo.HoldDisplays(false);
