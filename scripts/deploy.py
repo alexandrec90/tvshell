@@ -12,16 +12,22 @@ crashes once sat merged and uninstalled through a day of TV watching behind both
 source, and no display drill, since someone may be watching. Exit 0 once this source has
 been installed, red tests or verify included -- the deploy prints them and
 `scripts/e2e.py` reports them -- and non-zero only when it was not. A session trying its
-branch on the TV may replace it while the tests run: that is no failed install, and
-`scripts/e2e.py` or the next merge puts the merged helper back.
+branch on the TV may replace it while the tests run: that is no failed install.
+
+**A live try is not interrupted** (`deploy.live_try`, half an hour from the session's
+deploy). While one is on, this exits with the code devkit passes in `DEVKIT_DEPLOY_LATER`
+and is asked again at the next fire, whether the try was there first or replaced the
+merged helper. Without that variable (a run by hand, an older devkit) it installs.
 
 Stdlib only, like the `tvshell` package it imports: the caller is the machine's Python.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
+import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -30,16 +36,26 @@ sys.path.insert(0, str(REPO_ROOT))
 from tvshell import deploy  # noqa: E402 - after the path that makes it importable
 
 ARGV = ["--if-stale", "--no-drill"]
+LATER_ENV = "DEVKIT_DEPLOY_LATER"
 
 
 def main(
     run: Callable[[list[str]], int] = deploy.main,
     stale: Callable[[], bool] = lambda: deploy.is_stale(deploy.INSTALL_DIR, deploy.SOURCE),
     installed: Callable[[], bool] = deploy.was_installed,
+    trying: Callable[[], str] = lambda: deploy.live_try(deploy.INSTALL_DIR, _dt.datetime.now()),
+    env: Mapping[str, str] = os.environ,
 ) -> int:
+    later = int(env.get(LATER_ENV) or 0)
+    if later and stale() and (tried := trying()):
+        print(f"deploy: {tried}", flush=True)
+        return later
     code = run(list(ARGV))
     if stale():
         if installed():
+            if later and (tried := trying()):
+                print(f"deploy: installed, then replaced: {tried}", flush=True)
+                return later
             print("deploy: installed; another deploy has since replaced it", flush=True)
             return 0
         print("deploy: this source is still not what is installed", flush=True)

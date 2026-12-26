@@ -195,6 +195,7 @@ INSTALL_ARGV = [
     "tvshell.deploy",
     "--if-stale",
     "--no-drill",
+    "--spare-try",
 ]
 
 

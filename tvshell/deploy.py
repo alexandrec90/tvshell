@@ -29,7 +29,9 @@ report of what to fix next, not a refusal.
     python -m tvshell.deploy --if-stale   # nothing when this source is what is installed
 
 The installed source's digest is kept beside the exe (``SOURCE_STAMP``), which is how
-``--if-stale`` knows. The nightly tier uses it to install what merged.
+``--if-stale`` knows. The nightly tier uses it to install what merged, with ``--spare-try``:
+a deploy without ``--if-stale`` is a session trying its own build, and holds the merged
+helper off for ``TRY_HOLD`` (``live_try``).
 """
 
 from __future__ import annotations
@@ -80,6 +82,36 @@ def is_stale(install_dir: Path, source: Path) -> bool:
     except OSError:
         return True
     return not (install_dir / "TvShell.exe").exists() or stamp != source_digest(source)
+
+
+# Beside the installed exe: when a session put its own build on the TV, and from which tree.
+TRY_STAMP = "TvShell.try.txt"
+TRY_HOLD = _dt.timedelta(minutes=30)
+
+
+def mark_try(install_dir: Path, now: _dt.datetime) -> None:
+    """Note that this tree's helper was put on the TV by hand, at `now`."""
+    stamp = f"{now.isoformat(timespec='seconds')}\n{REPO}\n"
+    (install_dir / TRY_STAMP).write_text(stamp, encoding="utf-8")
+
+
+def live_try(install_dir: Path, now: _dt.datetime) -> str:
+    """What a session is trying on the TV, for a line that says why a merge waits; "" when
+    no deploy by hand is younger than `TRY_HOLD`.
+
+    The scheduled deploy of `origin/main` replaced a branch's helper four minutes into a
+    live try, with nothing said in the session (2026-12-25, 9d3cd93d). Bounded, so a try
+    its session forgot holds a merged fix off the TV for half an hour and no longer.
+    """
+    try:
+        lines = (install_dir / TRY_STAMP).read_text(encoding="utf-8").splitlines()
+        since = _dt.datetime.fromisoformat(lines[0])
+        age = now - since
+    except (OSError, ValueError, IndexError, TypeError):
+        return ""
+    if not _dt.timedelta(0) <= age < TRY_HOLD:
+        return ""
+    return f"{' '.join(lines[1:])} is being tried on the TV until {since + TRY_HOLD:%H:%M}"
 
 
 def install_record() -> Path:
@@ -284,7 +316,27 @@ def keep_speaker_chain() -> None:
         print(f"speaker chain written to {speaker.CONFIG}", flush=True)
 
 
-def main(argv: list[str] | None = None) -> int:
+def reason_to_leave(install_dir: Path, if_stale: bool, spare_try: bool) -> str:
+    """Why this deploy installs nothing, as the line it prints; "" when it installs."""
+    if if_stale and not is_stale(install_dir, SOURCE):
+        return "the installed helper is this source, nothing to do"
+    trying = live_try(install_dir, _dt.datetime.now()) if spare_try else ""
+    return f"not installed: {trying}" if trying else ""
+
+
+def record_install(install_dir: Path, merged: bool, now: _dt.datetime) -> None:
+    """Note what was just installed, and whether it is a session's try: `--if-stale`
+    (`merged`) is how the merged helper goes in, and anything else is one."""
+    digest = source_digest(SOURCE)
+    (install_dir / SOURCE_STAMP).write_text(digest, encoding="utf-8")
+    install_record().write_text(digest, encoding="utf-8")
+    if merged:
+        (install_dir / TRY_STAMP).unlink(missing_ok=True)
+    else:
+        mark_try(install_dir, now)
+
+
+def argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build", action="store_true", help="compile only, into logs/TvShell.exe")
     parser.add_argument("--install-dir", type=Path, default=INSTALL_DIR)
@@ -298,7 +350,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="do nothing when the installed helper was built from this very source",
     )
-    args = parser.parse_args(argv)
+    parser.add_argument(
+        "--spare-try",
+        action="store_true",
+        help="install nothing over a helper a session put on the TV in the last half hour",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argument_parser().parse_args(argv)
 
     if args.build:
         build(REPO / "logs" / "TvShell.exe")
@@ -313,8 +374,9 @@ def main(argv: list[str] | None = None) -> int:
         print(startup.ensure(args.install_dir / "TvShell.exe"), flush=True)
     except OSError as exc:
         print(f"startup: could not write the startup entry: {exc}", flush=True)
-    if args.if_stale and not is_stale(args.install_dir, SOURCE):
-        print("the installed helper is this source, nothing to do")
+    leave = reason_to_leave(args.install_dir, args.if_stale, args.spare_try)
+    if leave:
+        print(leave, flush=True)
         return 0
     # Built and judged away from the install directory, so the tests never run a helper
     # that has the real game.cfg and tv.cfg beside it.
@@ -335,8 +397,7 @@ def main(argv: list[str] | None = None) -> int:
     target = args.install_dir / "TvShell.exe"
     try:
         install(staged, args.install_dir)
-        (args.install_dir / SOURCE_STAMP).write_text(source_digest(SOURCE), encoding="utf-8")
-        install_record().write_text(source_digest(SOURCE), encoding="utf-8")
+        record_install(args.install_dir, args.if_stale, started)
     finally:
         # The helper is already stopped: whatever happened, start the exe that is in place,
         # so a failed swap never leaves the TV without it.
