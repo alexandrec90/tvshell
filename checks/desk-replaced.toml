@@ -1,0 +1,28 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# On 2026-12-25 the helper sent the second Dell to standby at 21:17:04, a deploy replaced the
+# helper at 21:20:44 with the screens off, and at 21:22:14 the owner moved the mouse: Windows lit
+# the primary Dell, and the new helper, which did not know of the standby, left the second dark.
+#
+# To make the case: leave the desk for over ten minutes, have a deploy replace the helper
+# meanwhile, and come back to the mouse.
+
+request = "I went away for a little while. Both monitors turned off. I came back, shook mouse and only 1 monitor turned back on. (Then: make the fix, so that a helper update during standby no longer leaves a monitor dark.)"
+symptom = "The helper is replaced while a desk monitor is in the standby it ordered, and that monitor stays dark when somebody comes back."
+asked = "2026-12-25"
+# The PC with the desk monitors and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only an update landing while the owner is away, and the owner coming back, brings this about.
+case = "woken_after_replacement"
+
+run = [
+  '"{python}" "{checkout}\checks\desk_replaced.py" report "{home}\AppData\Local\TvShell"',
+]
+
+# Somebody came back after the helper was replaced in standby, and the monitors read back as on.
+[measure.woken_after_replacement]
+min = 1
+
+# Somebody came back after the helper was replaced in standby, and no wake was confirmed.
+[measure.left_dark_after_replacement]
+max = 0
