@@ -34,8 +34,41 @@ def test_helper_pids_keeps_only_helpers():
         {"ProcessId": 1, "CommandLine": '"C:\\t\\TvShell.exe"'},
         {"ProcessId": 2, "CommandLine": '"C:\\t\\TvShell.exe" kodi radio'},
         {"ProcessId": 3, "CommandLine": None},  # access denied: never kill blind
+        # Another deploy's test at work: killed as a helper, it failed that deploy (2026-12-25).
+        {"ProcessId": 4, "CommandLine": "C:\\tmp\\tvshell0\\TvShell.exe desk-video area 1,1,4,3"},
+        {"ProcessId": 5, "CommandLine": "C:\\my dir\\TvShell.exe"},
     ]
-    assert deploy.helper_pids(processes) == [1]
+    assert deploy.helper_pids(processes) == [1, 5]
+
+
+def test_main_records_what_it_installed_though_another_deploy_replaces_it(monkeypatch, tmp_path):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    assert not deploy.was_installed()
+
+    def replaced(_running: str) -> bool:
+        (fake.install_dir / deploy.SOURCE_STAMP).write_text("a branch's", encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(deploy, "tests_passed", replaced)
+    assert fake.main("--if-stale", "--no-drill") == 0
+    assert deploy.is_stale(fake.install_dir, deploy.SOURCE)
+    assert deploy.was_installed()
+
+
+def test_main_records_no_install_when_the_swap_fails(monkeypatch, tmp_path):
+    fake = FakeDeploy(monkeypatch, tmp_path)
+    assert fake.main() == 0
+    assert deploy.install_record().read_text(encoding="utf-8") == deploy.source_digest(
+        deploy.SOURCE
+    )
+
+    def fail(*_args: object) -> None:
+        raise PermissionError("held")
+
+    monkeypatch.setattr(deploy, "install", fail)
+    with pytest.raises(PermissionError):
+        fake.main()
+    assert not deploy.was_installed(), "the earlier run's record must not stand for this one"
 
 
 def test_csc_command_builds_windowless_exe_with_references():
@@ -256,11 +289,19 @@ def test_main_installs_and_restarts_only_the_helper(monkeypatch, tmp_path):
     assert fake.calls == [
         "tests started",
         ["taskkill", "/PID", "11", "/F"],
-        [str(fake.installed)],
+        deploy.start_command(fake.installed),
         "tests awaited",
     ]
     assert fake.installed.read_bytes() == b"new"
     assert not (fake.install_dir / "TvShell.new.exe").exists()
+
+
+def test_the_helper_is_started_by_the_shell_not_as_the_deploys_child(monkeypatch):
+    # Regression (2026-12-25): a deploy ended with its process tree took the helper with it.
+    monkeypatch.setenv("WINDIR", "C:/Windows")
+    shell, opened = deploy.start_command(Path("C:/t/TvShell.exe"))
+    assert Path(shell) == Path("C:/Windows/explorer.exe")
+    assert Path(opened) == Path("C:/t/TvShell.exe")
 
 
 def test_main_does_not_start_a_helper_switched_off_in_startup_apps(monkeypatch, tmp_path, capsys):
@@ -280,7 +321,7 @@ def test_main_restarts_a_running_helper_though_it_is_switched_off(monkeypatch, t
     )
     fake.off = True
     assert fake.main() == 0
-    assert [str(fake.installed)] in fake.calls
+    assert deploy.start_command(fake.installed) in fake.calls
 
 
 def test_main_installs_even_when_the_helper_tests_fail(monkeypatch, tmp_path, capsys):
@@ -295,7 +336,7 @@ def test_main_installs_even_when_the_helper_tests_fail(monkeypatch, tmp_path, ca
     fake.installed.write_bytes(b"old")
     assert fake.main() == 1
     assert fake.installed.read_bytes() == b"new"
-    assert [str(fake.installed)] in fake.calls
+    assert deploy.start_command(fake.installed) in fake.calls
     assert len(fake.verified) == 1
     out = capsys.readouterr().out
     assert "tests: FAILED on the build that is now installed" in out
@@ -529,7 +570,7 @@ def test_main_restarts_the_old_helper_when_the_swap_fails(monkeypatch, tmp_path)
     assert fake.calls == [
         "tests started",
         ["taskkill", "/PID", "11", "/F"],
-        [str(fake.installed)],
+        deploy.start_command(fake.installed),
     ]
 
 

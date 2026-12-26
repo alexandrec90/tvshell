@@ -32,13 +32,26 @@ def test_it_installs_only_when_stale_and_never_drills_the_display():
 def test_red_means_the_merged_source_is_not_what_is_installed(
     deploy_code, still_stale, expected, capsys
 ):
-    code = deploy_script.main(run=lambda _argv: deploy_code, stale=lambda: still_stale)
+    code = deploy_script.main(
+        run=lambda _argv: deploy_code, stale=lambda: still_stale, installed=lambda: False
+    )
     assert code == expected
     out = capsys.readouterr().out
     if still_stale:
         assert "still not what is installed" in out
     elif deploy_code:
         assert "installed; its tests or verify are red" in out
+
+
+@pytest.mark.parametrize("deploy_code", [0, 1])
+def test_an_install_another_deploy_replaced_is_not_a_failed_one(deploy_code, capsys):
+    """Regression (2026-12-25): a session put its branch on the TV while this deploy's tests
+    ran, and a fixer was sent at an install that had worked."""
+    code = deploy_script.main(
+        run=lambda _argv: deploy_code, stale=lambda: True, installed=lambda: True
+    )
+    assert code == 0
+    assert "another deploy has since replaced it" in capsys.readouterr().out
 
 
 def test_the_default_run_is_the_real_deploy():
