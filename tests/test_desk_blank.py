@@ -79,9 +79,11 @@ def plan(
     timeout: int = TIMEOUT,
     media_on_desk: bool = False,
     has_early: bool = True,
+    since_lit: float = 1e6,
 ) -> int:
     flags = [str(int(b)) for b in (display_on, game_on_desk, media_on_desk, has_early)]
-    return run(exe, "plan", str(idle), str(timeout), str(stage), *flags).returncode
+    done = run(exe, "plan", str(idle), str(timeout), str(stage), *flags, str(since_lit))
+    return done.returncode
 
 
 @pytest.mark.parametrize(
@@ -120,6 +122,26 @@ def plan(
 )
 def test_plan(exe, idle, stage, display_on, game_on_desk, expected):
     assert plan(exe, idle, stage, display_on, game_on_desk) == expected
+
+
+@pytest.mark.parametrize(
+    ("idle", "stage", "since_lit", "expected"),
+    [
+        # regression, 2026-12-20, 12-22 and 12-23: Windows' idle clock runs on through a sleep, so
+        # both Dells were ordered to standby within a second of the PC waking, in front of the owner
+        (5000, NONE, 0.3, LEAVE),
+        (5000, NONE, TIMEOUT - LEAD - 1, LEAVE),
+        # nobody came after all: the desk goes dark a whole timeout after it was lit
+        (5000, NONE, TIMEOUT - LEAD, OFF_EARLY),
+        (5000, NONE, TIMEOUT + GRACE, OFF),
+        (5000, EARLY, 0.3, LEAVE),
+        (5000, ALL, 0.3, LEAVE),  # displays lit again with nobody there: ours stay in standby
+        (1, ALL, 0.3, ON),  # and somebody there wakes them at once
+        (30, NONE, 5000, LEAVE),  # a long-lit desk with somebody at it
+    ],
+)
+def test_the_displays_just_lit_start_the_idle_time_again(exe, idle, stage, since_lit, expected):
+    assert plan(exe, idle, stage, display_on=True, since_lit=since_lit) == expected
 
 
 def test_with_one_desk_monitor_nothing_goes_ahead_of_windows(exe):
@@ -193,10 +215,11 @@ def test_a_never_timeout_never_blanks_and_wakes_a_blanked_desk(exe):
 @pytest.mark.parametrize(
     "args",
     [
-        ("plan", "x", "600", "0", "1", "0", "0", "1"),
-        ("plan", "5", "600", "0", "2", "0", "0", "1"),
-        ("plan", "5", "600", "3", "1", "0", "0", "1"),  # no such stage
-        ("plan", "5", "600", "0", "1", "0", "0"),
+        ("plan", "x", "600", "0", "1", "0", "0", "1", "9"),
+        ("plan", "5", "600", "0", "2", "0", "0", "1", "9"),
+        ("plan", "5", "600", "3", "1", "0", "0", "1", "9"),  # no such stage
+        ("plan", "5", "600", "0", "1", "0", "0", "1", "x"),
+        ("plan", "5", "600", "0", "1", "0", "0", "1"),
         ("media", "x", "-", "-"),
         ("media", "1", "-", "-", "1:2"),
         ("media", "1", "-"),

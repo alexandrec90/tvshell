@@ -66,8 +66,21 @@ def wake(each: str) -> str:
 WHOLE = standby("DISPLAY1=4,DISPLAY5=4") + wake("DISPLAY1=1,DISPLAY5=1")
 
 
-def measured(log: str, read: str = HELD, since: datetime = EPOCH) -> dict[str, int]:
-    return check.measure(read, log.splitlines(), since)
+NOW = datetime(2026, 12, 14, 18, 0, 0)  # two hours after `line`'s
+
+
+def measured(
+    log: str, read: str = HELD, since: datetime = EPOCH, now: datetime = NOW
+) -> dict[str, int]:
+    return check.measure(read, log.splitlines(), since, now)
+
+
+@pytest.mark.parametrize(("minute", "fault"), [(14, 0), (15, 1)])
+def test_a_desk_windows_lit_only_just_now_is_not_late(minute, fault):
+    """The PC woke with nobody there: the helper waits a whole timeout from that moment."""
+    log = line(check.SCREENS_OFF) + line(check.SCREENS_ON)
+    now = datetime(2026, 12, 14, 16, minute, 0)
+    assert measured(log, live(5000), now=now)["desk_lit_under_tv_only"] == fault
 
 
 def counts(log: str) -> dict[str, int]:

@@ -251,7 +251,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   "display required", so Windows' monitor timeout never fires. Who holds it cannot be read
   without admin (the execution state shows only the caller's own requests), so a hold is
   inferred: the timeout has passed by 30 s with no keyboard, mouse or controller input and
-  Windows still reports the displays on. **Media playing on the desk keeps it on** (the owner,
+  Windows still reports the displays on. That time starts again when Windows lights the
+  displays (`DeskBlank.LitAt`): its idle clock runs on through a sleep, and both Dells were
+  ordered dark as the owner woke the PC (2026-12-20). **Media playing on the desk keeps it on** (the owner,
   2026-12-14): a desk video holds the displays exactly as Kodi does, so an active Windows audio
   session whose app has its main window on the desk stops the standby (`MediaOnDesk`; Chrome
   plays from a windowless child, so such a process stands for its parent). A muted
