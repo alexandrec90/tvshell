@@ -13,7 +13,8 @@ install; the tests run beside it and say afterwards what the fix broke.
    the helper itself is restarted, and one that was not running stays so while it is
    switched off in Windows' Startup apps. Every deploy, ``--if-stale`` with nothing to install
    included, also points Windows' startup entry at the installed exe (``tvshell.startup``),
-   and writes the speaker's Equalizer APO chain (``tvshell.speaker``).
+   and writes the speaker's Equalizer APO chain (``tvshell.speaker``) and the keymap that
+   keeps the right stick off Kodi's volume (``tvshell.kodi_keymap``).
 4. **Verify** (``tvshell.verify``), once the tests are done: the installed helper is judged
    on this PC as it runs, including the display drill, which makes the TV the primary
    display for real and requires the helper to undo it. Both screens flicker for a few
@@ -47,7 +48,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tvshell import slyguy, speaker, startup, verify
+from tvshell import kodi_keymap, slyguy, speaker, startup, verify
 from tvshell.processes import LAUNCHER_ARGS, helper_pids, is_launcher, running_tvshell
 from tvshell.tiles import INSTALL_DIR
 
@@ -303,6 +304,18 @@ def keep_kodi_settings() -> None:
         print(f"SlyGuy settings stored: {changed}")
 
 
+def keep_kodi_keymap() -> None:
+    """Keep the right stick off Kodi's own volume (``tvshell.kodi_keymap``), on every deploy. A
+    failure is printed, never a refusal: the helper still installs."""
+    try:
+        changed = kodi_keymap.ensure(kodi_keymap.default_profile())
+    except OSError as exc:
+        print(f"Kodi keymap: could not write {kodi_keymap.NAME}: {exc}", flush=True)
+        return
+    if changed:
+        print(f"Kodi keymap written: {kodi_keymap.NAME} (read when Kodi starts)", flush=True)
+
+
 def keep_speaker_chain() -> None:
     """Write the Bose Revolve II's Equalizer APO chain (``speaker.CHAIN``), on every deploy,
     the ``--if-stale`` one included: the chain is what evens out speech and music, and hand
@@ -366,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"built {REPO / 'logs' / 'TvShell.exe'}")
         return 0
     keep_kodi_settings()
+    keep_kodi_keymap()
     keep_speaker_chain()
     # Every deploy, an up-to-date one too: without this entry a reboot leaves the TV with
     # no helper, and nothing else ever wrote it.

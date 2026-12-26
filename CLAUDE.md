@@ -159,6 +159,18 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   shown for twelve minutes after BackWhenTV was picked in its menu, and Home over BackWhenTV opened
   the menu in the game behind it, unseen. When Home writes nothing at all and Steam's UI is left
   open in the game (YouTube over the game, the same day), the game is focused: the menu is there.
+- **Steam draws no menu in Tubi or YouTube; Home opens it in Big Picture, behind them**
+  (`BigPictureMenu`): Chrome has no `gameoverlayui` process, and Steam logs that menu as shown only
+  once Big Picture is uncovered. So Home let go over a TV app without an overlay brings Big Picture
+  to the front, Ctrl+1 opens its menu if quick Homes left it closed, and Home or B closing the menu
+  focuses the app again. A picks something and Big Picture stays; Home twice is then the way back.
+  Chrome runs without `CalculateNativeWinOcclusion`, or the page is told it is hidden.
+- **Screenshot held and the right stick is Windows' volume** (`PadVolume`), whatever has focus, as
+  `WM_APPCOMMAND` from the helper's own window: a volume key goes to the focused app, and Kodi keeps
+  it. That stick then moves no focus. Every start takes Steam's screenshot off the button in its
+  Switch Pro layouts (`ScreenshotButton`), keeping their size, which Steam checks; a game's layout
+  with its keyboard there keeps it. Every deploy takes the right stick off Kodi's own volume
+  (`tvshell/kodi_keymap.py`).
 - **Steam's menu open in the game reaches the game wherever it is.** Ctrl+Alt+T (or the tray)
   moves the game between the TV and the desk, and the owner uses it. Moved to the desk with
   Steam's menu open in it, the menu stayed on the TV while every press went to Kodi: nothing on

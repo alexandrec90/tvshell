@@ -1,0 +1,29 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written from the owner's request and measured on the TV's own PC, on their own presses.
+#
+# Every Home over Tubi, YouTube or Kodi (Prime Video and Live TV) counts, by what Steam's own log
+# said it opened and by which window Windows then says has focus.
+
+request = "The controller home button doesn't focus the steam overaly in tubi. I haven't tried with prime"
+symptom = "Home over Tubi showed nothing: Steam opened its menu in Big Picture, hidden behind the film (2026-12-25, 15:09:53 to 15:10:04)."
+asked = "2026-12-25"
+# The PC with the TV and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner pressing Home over one of them brings this about.
+case = "home_showed_menu"
+
+run = [
+  '"{python}" "{checkout}\checks\tv_pad.py" home "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe"',
+]
+
+# Steam's menu came up, with focus on it.
+[measure.home_showed_menu]
+min = 1
+
+# And it never failed to.
+[measure.home_without_menu]
+max = 0
+
+# Closing the menu always gave the TV back to the film.
+[measure.film_not_back]
+max = 0
