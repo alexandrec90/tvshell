@@ -1,0 +1,30 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`):
+# written by the robo QA of 2026-12-25 from what #152 and #153 promised: the desk monitors go to
+# standby when nobody is at the desk, and are on when somebody is.
+#
+# On 2026-12-20 14:11, 12-22 15:37 and 12-23 15:50 the PC came back from sleep and the helper
+# ordered both Dells to standby within a second, as the owner sat down: it had counted the hours
+# asleep as hours idle. Twice they stayed lit only because they were waking up themselves.
+#
+# To make the case: leave the PC asleep for over ten minutes and wake it. Only a wake that finds
+# the last input older than the monitor timeout counts, since only that one set the fault off.
+
+request = "When someone wakes the PC, the desk monitors come on and stay on: they go to standby only once nobody has been at the desk for the monitor timeout (promised by #152 and #153)."
+symptom = "The PC wakes from sleep and the helper at once orders both desk monitors to standby, in front of the person who woke it."
+asked = "2026-12-25"
+# The PC with the desk monitors and the helper.
+on = "DESKTOP-ML5F3PJ"
+# Only the owner brings this about, by waking the PC.
+case = "wakes_after_long_idle"
+
+run = [
+  '"{python}" "{checkout}\checks\desk_resume.py" report "{home}\AppData\Local\TvShell"',
+]
+
+# Windows lit the displays with the last input longer ago than the monitor timeout.
+[measure.wakes_after_long_idle]
+min = 1
+
+# No desk monitor ordered to standby soon after Windows lit the displays.
+[measure.standbys_on_waking]
+max = 0

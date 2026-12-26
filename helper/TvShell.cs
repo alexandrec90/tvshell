@@ -1875,6 +1875,7 @@ static class DeskBlank {
     public static volatile int Stage = StageNone;   // written by Begin's worker
     public static volatile bool DisplayOn = true;   // Windows' console display state; on at start
     public static DateTime LastPad = DateTime.MinValue;
+    public static DateTime LitAt = DateTime.MinValue;   // when Windows last lit the displays, or the PC woke
     static bool ddcWarned = false;
 
     // Pure. `idle`: seconds since the last keyboard, mouse or controller input; `timeout`: the power
@@ -1888,8 +1889,13 @@ static class DeskBlank {
     // on the desk holds "display required" just as Kodi on the TV does, so the inferred hold alone
     // blanked the desk under it. Media that starts once the second desk monitor has gone ahead
     // brings it back: it may be the one the media is on.
-    public static Act Plan(double idle, double timeout, int stage, bool displayOn, bool gameOnDesk, bool mediaOnDesk, bool hasEarly) {
+    // `sinceLit`: seconds since Windows lit the displays (LitAt). Nothing goes to standby before
+    // they have been lit for as long as nobody may be away, as Windows' own timeout has it: its
+    // idle clock runs on through a sleep, so both Dells were ordered dark within a second of the
+    // PC waking, in front of whoever woke it (2026-12-20, 12-22, 12-23).
+    public static Act Plan(double idle, double timeout, int stage, bool displayOn, bool gameOnDesk, bool mediaOnDesk, bool hasEarly, double sinceLit) {
         if (stage != StageNone && (timeout <= 0 || idle < timeout - Lead)) return Act.On;   // someone is back (or the setting changed)
+        idle = Math.Min(idle, sinceLit);
         if (stage == StageAll || timeout <= 0 || !displayOn) return Act.Leave;
         if (mediaOnDesk) return stage == StageEarly ? Act.On : Act.Leave;
         if (gameOnDesk) return Act.Leave;
@@ -2132,8 +2138,8 @@ static class DeskBlank {
         return each.Length == 0 ? "-" : string.Join(",", each.Select(m => m.Key + "=" + m.Value));
     }
 
-    // `TvShell.exe desk-blank plan <idle s> <timeout s> <stage 0-2> <display on> <game on desk> <media on desk> <has early>`
-    //     (the last four 0/1): exits with the Act.
+    // `TvShell.exe desk-blank plan <idle s> <timeout s> <stage 0-2> <display on> <game on desk> <media on desk> <has early> <s since lit>`
+    //     (the four before the last 0/1): exits with the Act.
     // `TvShell.exe desk-blank media <playing> <desk owners> <window owners> <pid>:<parent>:<start>...`
     //     (each list comma-separated, - for none): prints `found=<pid>` (MediaOnDesk) and exits 0.
     // `TvShell.exe desk-blank game <path|-> <name> <configured game|->`: exits 1 for a game, 0 not.
@@ -2154,14 +2160,15 @@ static class DeskBlank {
     //     checks/desk_tv_only.py read it).
     // All exit 254 on bad arguments.
     public static int Cli(string[] args) {
-        if (args.Length == 9 && args[1] == "plan") {
-            double idle, timeout; int stage;
+        if (args.Length == 10 && args[1] == "plan") {
+            double idle, timeout, sinceLit; int stage;
             if (!double.TryParse(args[2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out idle)
                 || !double.TryParse(args[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out timeout)
+                || !double.TryParse(args[9], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out sinceLit)
                 || !ParseStage(args[4], out stage)) return 254;
             var b = new bool[4];
             for (int i = 0; i < 4; i++) { if (args[i + 5] == "1") b[i] = true; else if (args[i + 5] != "0") return 254; }
-            return (int)Plan(idle, timeout, stage, b[0], b[1], b[2], b[3]);
+            return (int)Plan(idle, timeout, stage, b[0], b[1], b[2], b[3], sinceLit);
         }
         if (args.Length >= 5 && args[1] == "media") {
             Func<string, int[]> list = s => s == "-" ? new int[0] : s.Split(',').Select(int.Parse).ToArray();
@@ -5211,6 +5218,7 @@ class Helper : Form {
     // know to wake it.
     void OnPower(object s, Microsoft.Win32.PowerModeChangedEventArgs e) {
         Cfg.Log("power: " + e.Mode);
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume) DeskBlank.LitAt = DateTime.Now;
         if (e.Mode == Microsoft.Win32.PowerModes.Suspend && DeskBlank.Stage != DeskBlank.StageNone) { DeskBlank.Power(DeskBlank.Stage == DeskBlank.StageEarly, DeskBlank.PowerOn); DeskBlank.Stage = DeskBlank.StageNone; Cfg.Log("sleep -> desk monitor woken first"); }
     }
     void OnSession(object s, Microsoft.Win32.SessionSwitchEventArgs e) { Cfg.Log("session: " + e.Reason); }
@@ -5658,6 +5666,11 @@ class Helper : Form {
             try {
                 bool on = DeskBlank.IsOn((uint)Marshal.ReadInt32(m.LParam, 20));
                 if (on != DeskBlank.DisplayOn) Cfg.Log("Windows turned the displays " + (on ? "on" : "off or dimmed"));
+                if (on && !DeskBlank.DisplayOn) {
+                    DeskBlank.LitAt = DateTime.Now;   // before DisplayOn, which lets a standby be planned
+                    Cfg.Log("displays lit again -> the desk's idle time starts now (last input " + Math.Round(DeskBlank.IdleSeconds())
+                        + " s ago, monitor timeout " + DeskBlank.TimeoutSeconds() + " s)");   // checks/desk_resume.py reads it
+                }
                 DeskBlank.DisplayOn = on;
             } catch (Exception ex) { Fault("display state", ex); }
         }
@@ -6141,9 +6154,10 @@ class Helper : Form {
             if (DeskBlank.Enabled || stage != DeskBlank.StageNone) {
                 double idle = DeskBlank.IdleSeconds(), timeout = DeskBlank.Enabled ? DeskBlank.TimeoutSeconds() : 0;
                 bool on = DeskBlank.DisplayOn, gameOnDesk = false;
+                double sinceLit = (DateTime.Now - DeskBlank.LitAt).TotalSeconds;
                 string media = null;
                 // from Lead before the timeout, when the second desk monitor goes
-                bool due = stage != DeskBlank.StageAll && on && timeout > 0 && idle >= timeout - DeskBlank.Lead;
+                bool due = stage != DeskBlank.StageAll && on && timeout > 0 && Math.Min(idle, sinceLit) >= timeout - DeskBlank.Lead;
                 bool hasEarly = due && DeskBlank.HasEarly();
                 if (due && FocusIsOnDesk()) {
                     uint pid; N.GetWindowThreadProcessId(N.GetForegroundWindow(), out pid);
@@ -6157,7 +6171,7 @@ class Helper : Form {
                     else if (due) Cfg.Log("nothing playing on the desk any more (" + deskMediaLogged + " was)");
                     deskMediaLogged = media;
                 }
-                var act = DeskBlank.Plan(idle, timeout, stage, on, gameOnDesk, media != null, hasEarly);
+                var act = DeskBlank.Plan(idle, timeout, stage, on, gameOnDesk, media != null, hasEarly, sinceLit);
                 // on a worker: a monitor waking from standby holds DDC/CI for seconds (DeskBlank.Begin)
                 DeskBlank.Begin(act, stage, DeskBlank.Power, s => DeskBlank.Stage = s, s =>
                     DeskBlank.After(stage, s, DeskBlank.PowerEach, () => DeskBlank.Power(false, DeskBlank.PowerOn),

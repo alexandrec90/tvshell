@@ -144,7 +144,18 @@ def replay(messages: Iterable[str]) -> State:
     )
 
 
-def measure(read: str, lines: Iterable[str], since: datetime) -> dict[str, int]:
+def seconds_lit(lines: Iterable[str], now: datetime) -> float:
+    """Seconds since Windows last lit the displays, infinite when the log has no such line. Pure.
+    The helper counts no idle time from before it (`DeskBlank.LitAt`)."""
+    for line in reversed(list(lines)):
+        match = HELPER.match(line.rstrip("\n"))
+        if match and match.group(2) == SCREENS_ON:
+            lit = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S.%f")
+            return (now - lit).total_seconds()
+    return float("inf")
+
+
+def measure(read: str, lines: list[str], since: datetime, now: datetime) -> dict[str, int]:
     """The readings, by name, from `desk-blank read` and the helper's log. Pure; raises
     ValueError when the helper printed something else, which is never a pass."""
     live = READ.search(read)
@@ -160,7 +171,10 @@ def measure(read: str, lines: Iterable[str], since: datetime) -> dict[str, int]:
         "desk_left_lit_by_standby": state.left_lit,
         "desk_left_dark_by_wake": state.left_dark,
         "desk_lit_under_tv_only": int(
-            held_on and not at_desk and ON in each and idle >= timeout + LATE
+            held_on
+            and not at_desk
+            and ON in each
+            and min(idle, seconds_lit(lines, now)) >= timeout + LATE
         ),
         "desk_dark_with_someone_back": int(
             held_on
@@ -198,7 +212,7 @@ def _read(path: Path) -> list[str]:
 def report(exe: Path, log_dir: Path, since: datetime) -> int:
     read = ask_until_answered(exe)
     lines = _read(log_dir / "tvshell.old.log") + _read(log_dir / "tvshell.log")
-    for name, value in measure(read, lines, since).items():
+    for name, value in measure(read, lines, since, datetime.now()).items():
         print(f"{name} = {value}")
     print(f"# now: {read}")
     return 0
