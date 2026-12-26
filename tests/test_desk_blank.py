@@ -34,6 +34,10 @@ pytestmark = pytest.mark.ci_e2e
 # What this module exercises in the helper (tests/test_helper_coverage.py holds it to that).
 COVERS = (
     "DeskBlank.Plan",
+    "DeskBlank.Remember",
+    "DeskBlank.Recall",
+    "DeskBlank.TakeOver",
+    "DeskBlank.PowerRemembered",
     "DeskBlank.IsGame",
     "DeskBlank.IsOn",
     "DeskBlank.Step",
@@ -278,6 +282,50 @@ def test_step(exe, act, stage, replies, left, early):
     done = run(exe, "step", str(act), str(stage), *replies)
     assert done.returncode == left, done.stdout
     assert done.stdout.strip() == f"early={early}"
+
+
+# Regression, 2026-12-25: a deploy killed the helper with the second Dell in standby, the next
+# helper started from "nothing in standby", and the owner came back to that Dell dark.
+@pytest.mark.parametrize("stage", [EARLY, ALL])
+def test_the_next_helper_wakes_what_the_killed_one_left_in_standby(exe, tmp_path, stage):
+    kept = tmp_path / "desk-standby.txt"
+    # killed at the worst moment, as the command goes out: the standby is on disk by then
+    assert run(exe, "standby-killed", str(kept), str(int(stage == EARLY))).returncode == 9
+    recalled = run(exe, "take-over", str(kept), "1").returncode
+    assert recalled == stage
+    # and a third helper, should that one be replaced before anybody is back
+    assert run(exe, "take-over", str(kept), "1").returncode == stage
+    # still nobody there and the screens off: nothing is sent; at the first input, the wake
+    assert plan(exe, 5000, recalled, display_on=False) == LEAVE
+    assert plan(exe, 1, recalled, display_on=False) == ON
+    # once woken there is nothing left to take over
+    assert run(exe, "remember", str(kept), str(NONE)).returncode == 0
+    assert run(exe, "recall", str(kept), "1").returncode == NONE
+
+
+@pytest.mark.parametrize(
+    ("text", "has_early", "stage"),
+    [
+        (None, "1", NONE),  # the first helper that remembers
+        ("", "1", NONE),  # killed as it wrote
+        ("x", "1", NONE),
+        ("7", "1", NONE),
+        ("1", "0", NONE),  # the second desk monitor is gone: nothing would ever answer the wake
+        ("2", "0", ALL),
+        ("2\r\n", "1", ALL),
+    ],
+)
+def test_recall(exe, tmp_path, text, has_early, stage):
+    kept = tmp_path / "desk-standby.txt"
+    if text is not None:
+        kept.write_text(text, encoding="utf-8")
+    assert run(exe, "recall", str(kept), has_early).returncode == stage
+
+
+def test_a_standby_that_cannot_be_saved_is_no_crash(exe, tmp_path):
+    assert run(exe, "remember", str(tmp_path / "missing" / "f.txt"), "1").returncode == 0
+    assert run(exe, "remember", str(tmp_path / "f.txt"), "3").returncode == BAD
+    assert run(exe, "recall", str(tmp_path / "f.txt"), "x").returncode == BAD
 
 
 SLOW_MS = 3000  # one DDC/CI call while a monitor wakes from standby

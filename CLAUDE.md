@@ -270,7 +270,9 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   the screens off:** a DDC "off" after Windows had cut the signal left the primary cycling its
   colour self-test (2026-12-11) and the second Dell showing the left half of its picture
   stretched (2026-12-14), each until its power button. A wake goes only to the monitors the
-  stage put in standby, retried until they read back as on. "desk monitor to standby" in the log
+  stage put in standby, retried until they read back as on. The stage is on disk too
+  (`desk-standby.txt`, `DeskBlank.TakeOver`): a deploy kills the helper, and the next one, not
+  knowing of the standby, left the second Dell dark (2026-12-25). "desk monitor to standby" in the log
   means one monitor took it; `desk monitors after the standby:` (or `the wake:`) has each one's
   own state (`DeskBlank.After`). The DDC/CI calls run on a
   worker (`DeskBlank.Begin`): a wake from standby held the helper's thread 19.7 s on
