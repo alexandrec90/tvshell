@@ -94,6 +94,17 @@ def test_an_unknown_mode_starts_nothing(exe):
     assert done.returncode == 253
 
 
+def test_the_drill_needs_a_running_helper(exe, held_mutex):
+    # No tv.cfg beside this exe, so with a "helper" there is nothing to drill (4); without one
+    # the drill refuses first (6), as nothing would undo the fault it sets.
+    def drill(mutex: str) -> int:
+        argv = [str(exe), "desk-primary", "drill", mutex]
+        return subprocess.run(argv, check=False, timeout=30).returncode  # noqa: S603 - our own build
+
+    assert drill(r"Local\TvShellTestNoSuchHelper") == 6
+    assert drill(held_mutex) == 4
+
+
 @pytest.mark.local
 def test_the_tv_is_not_this_pcs_primary_display():
     """This PC's real displays, read (never changed) by the installed helper."""

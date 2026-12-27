@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -33,6 +36,22 @@ def exe(tmp_path_factory) -> Path:
         mp.setattr(deploy, "REPO", out)  # the build log goes under REPO/logs
         deploy.build(out / "TvShell.exe")
     return out / "TvShell.exe"
+
+
+@pytest.fixture
+def held_mutex() -> Iterator[str]:
+    """The name of a mutex held for the test, standing for a running tray helper's, so a
+    drill answers the same whether or not this PC's own helper is running."""
+    if sys.platform != "win32":
+        pytest.fail("a named mutex needs Windows")
+    else:
+        name = rf"Local\TvShellTest{os.getpid()}"
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        handle = kernel32.CreateMutexW(None, False, name)
+        assert handle, f"CreateMutexW failed: {ctypes.get_last_error()}"
+        yield name
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
 @pytest.hookimpl(tryfirst=True)
