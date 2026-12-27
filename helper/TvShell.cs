@@ -1909,6 +1909,14 @@ static class Stall {
     // running, waiting on the disk for its own pages or given no CPU at all was a guess.
     static int reportedGcs;
     static long reportedFaults, reportedCpuMs;
+    // On 2026-12-12 at 16:40 a focus change came 13 s late after a hold with 4 page faults and no
+    // CPU, and the watchdog's own thread was silent 11.8 s with it: no thread of the helper ran.
+    // Whether the PC's processors were busy meanwhile (starvation) or idle (something outside
+    // held the helper, or the PC paused) was not recorded. So the watchdog notes when it last ran,
+    // the longest it went unrun since the report, and the PC's busy and total processor time at
+    // the report; the end line says both, and the verdict (Verdict), which the ERROR carries.
+    static long watchLast, watchMaxGapMs, reportedBusy, reportedTotal;
+    static string lastVerdict; static long lastVerdictAt;
     static Thread watcher;
     public static Was Enter(string s) {
         lock (gate) {
@@ -1927,10 +1935,65 @@ static class Stall {
     // Called under the lock before the step changes: a step already traced as held gets its end.
     static void Moved(string next) {
         if (step == null || reported != serial) return;
-        moved = "the helper's thread was in " + step + " for " + Seconds(Since(since)) + " s ("
+        long held = Since(since), faults = PageFaults() - reportedFaults, cpu = CpuMs() - reportedCpuMs;
+        long gap = WatchGapMs(), busy, total;
+        int busyPct = BusyTicks(out busy, out total) && total > reportedTotal
+            ? (int)((busy - reportedBusy) * 100 / (total - reportedTotal)) : -1;
+        string verdict = Verdict(held, faults, cpu, gap, busyPct);
+        lastVerdict = verdict; lastVerdictAt = Stopwatch.GetTimestamp();
+        moved = "the helper's thread was in " + step + " for " + Seconds(held) + " s ("
             + (GC.CollectionCount(2) - reportedGcs) + " full garbage collections, "
-            + (PageFaults() - reportedFaults) + " page faults and " + Seconds(CpuMs() - reportedCpuMs)
-            + " s of the helper's CPU since it was reported), then " + (next ?? "back to waiting for messages");
+            + faults + " page faults and " + Seconds(cpu)
+            + " s of the helper's CPU since it was reported; the watchdog's own thread went " + Seconds(gap)
+            + " s unrun, the PC's processors were " + (busyPct < 0 ? "?" : busyPct.ToString()) + "% busy: "
+            + verdict + "), then " + (next ?? "back to waiting for messages");
+    }
+    // Pure: why a held step was held. Many page faults and little CPU is the disk, for pages
+    // Windows trimmed. The watchdog unrun for most of the hold means no thread of the helper ran:
+    // starved when the processors were busy, held from outside (suspended, or the PC itself
+    // paused) when they were not. Otherwise the watchdog ran and the helper's thread either worked
+    // or waited inside a call. No numbers: it is part of the ERROR, whose health id it splits.
+    public static string Verdict(long heldMs, long faults, long cpuMs, long watchGapMs, int busyPct) {
+        if (faults >= 1000 && cpuMs * 10 < heldMs) return "paging, the helper waited on the disk for its own pages";
+        if (watchGapMs >= 2000 && watchGapMs * 2 >= heldMs)
+            return busyPct >= 90 ? "starved, no thread of the helper ran while the PC's processors were busy"
+                : "frozen, no thread of the helper ran while the PC's processors were mostly idle, so something outside it held it";
+        if (cpuMs * 2 >= heldMs) return "busy, the helper's own work held its thread";
+        return "blocked, the helper's thread waited inside a call while its watchdog ran";
+    }
+    // The ERROR for a focus change `lateMs` late, with the verdict of the stall behind it.
+    public static string LateLine(long lateMs, string verdict) {
+        return "the helper's thread was stuck: a focus change reached it " + lateMs / 1000 + " s late, "
+            + (verdict ?? "and no stall was traced, so the hold was shorter than the watchdog's limit each time")
+            + "; the trace has what it was doing";
+    }
+    // The verdict of the last held step's end within `withinMs`, or null.
+    public static string Recent(long withinMs) {
+        lock (gate) return lastVerdict != null && Since(lastVerdictAt) <= withinMs ? lastVerdict : null;
+    }
+    // The longest the watchdog's thread went unrun since the held step was reported, counting the
+    // time since it last ran: when the whole helper resumes, its own thread may move first.
+    static long WatchGapMs() { return watchLast == 0 ? 0 : Math.Max(watchMaxGapMs, Since(watchLast) - 250); }
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    // The PC's busy and total processor time so far, in 100 ns ticks (kernel time includes idle).
+    static bool BusyTicks(out long busy, out long total) {
+        long idle, kernel, user;
+        if (!GetSystemTimes(out idle, out kernel, out user)) { busy = total = 0; return false; }
+        total = kernel + user; busy = total - idle;
+        return true;
+    }
+    // `TvShell.exe stall-verdict <late ms> [<held ms> <faults> <cpu ms> <watchdog unrun ms> <busy %>]`:
+    // prints the ERROR LateLine logs and exits with the verdict: 1 paging, 2 starved, 3 frozen,
+    // 4 busy, 5 blocked, 0 with no stall given; 254 on bad arguments.
+    public static int VerdictCli(string[] args) {
+        var n = new long[args.Length - 1];
+        for (int i = 1; i < args.Length; i++) if (!long.TryParse(args[i], out n[i - 1])) return 254;
+        if (n.Length != 1 && n.Length != 6) return 254;
+        string v = n.Length == 1 ? null : Verdict(n[1], n[2], n[3], n[4], (int)n[5]);
+        Console.WriteLine(LateLine(n[0], v));
+        if (v == null) return 0;
+        string[] kinds = { "paging", "starved", "frozen", "busy", "blocked" };
+        return Array.FindIndex(kinds, k => v.StartsWith(k + ",")) + 1;
     }
     [StructLayout(LayoutKind.Sequential)]
     sealed class MemoryCounters {
@@ -1962,6 +2025,7 @@ static class Stall {
             long ms = Since(since);
             if (ms < LimitMs) return null;
             reported = serial; reportedGcs = GC.CollectionCount(2); reportedFaults = PageFaults(); reportedCpuMs = CpuMs();
+            watchMaxGapMs = 0; BusyTicks(out reportedBusy, out reportedTotal);
             return "the helper's thread has been in " + step + " for " + Seconds(ms) + " s";
         }
     }
@@ -1999,6 +2063,11 @@ static class Stall {
         watcher = new Thread(() => {
             while (true) {
                 Thread.Sleep(250);
+                lock (gate) {
+                    long now = Stopwatch.GetTimestamp();
+                    if (watchLast != 0) watchMaxGapMs = Math.Max(watchMaxGapMs, (now - watchLast) * 1000 / Stopwatch.Frequency - 250);
+                    watchLast = now;
+                }
                 try {
                     var end = TakeMoved(); if (end != null) sink(end + "; " + Memory());
                     var line = Check(); if (line != null) sink(line + "; " + Hung() + "; " + Memory());
@@ -2014,7 +2083,8 @@ static class Stall {
     // step's end was not traced with how long it was held and what came next; 8: an end was
     // traced for a step never reported held, twice, or while the thread was still in it; 9: the
     // watchdog thread did not trace a held step's end with the free memory; 10: a held step's end
-    // did not say the page faults and CPU time the helper had while it was held.
+    // did not say the page faults and CPU time the helper had while it was held; 11: it did not
+    // say how long the watchdog went unrun, how busy the PC's processors were and the verdict.
     public static int Cli() {
         LimitMs = 300;
         var outer = Enter("a test step");
@@ -2050,6 +2120,9 @@ static class Stall {
         lock (lines) seen = lines.ToArray();
         if (!seen.Any(l => l.Contains("was in a watched step for 1.") && l.Contains("then back to waiting for messages")
             && l.Contains("MB free"))) return 9;
+        if (!seen.Any(l => l.Contains("was in a watched step for 1.")
+            && System.Text.RegularExpressions.Regex.IsMatch(l, @"the watchdog's own thread went \d+\.\d s unrun, the PC's processors were \d+% busy: blocked, "))) return 11;
+        if (Recent(60000) == null) return 11;
         return 0;
     }
 }
@@ -2923,6 +2996,7 @@ static class Program {
         if (mode == "focus-attach-busy") return N.AttachBusyCli();
         if (mode == "window-busy") return N.WindowBusyCli();
         if (mode == "stall-watch") return Stall.Cli();
+        if (mode == "stall-verdict") return Stall.VerdictCli(args);
         if (mode == "warm") return Warm.Cli();
         if (mode == "own-priority") return OwnPriority.Cli(args);
         if (mode == "working-set-floor") return WorkingSetFloor.Cli(args);
@@ -3920,7 +3994,7 @@ class Helper : Form {
             // handling with it (40 s once, from a held stick). A defect: once per ten minutes.
             if (late > 5000 && late < 600000 && DateTime.Now - lateLogged > TimeSpan.FromMinutes(10)) {
                 lateLogged = DateTime.Now;
-                Cfg.Error("the helper's thread was stuck: a focus change reached it " + late / 1000 + " s late; the trace has what it was doing");
+                Cfg.Error(Stall.LateLine(late, Stall.Recent(late + 5000)));
             }
         } catch { }
         try {
