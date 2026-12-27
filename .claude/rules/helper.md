@@ -80,6 +80,8 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
   once Big Picture is uncovered. So Home let go over a TV app without an overlay brings Big Picture
   to the front, Ctrl+1 opens its menu if quick Homes left it closed, and Home or B closing the menu
   focuses the app again. A picks something and Big Picture stays; Home twice is then the way back.
+  `webhelper.txt` holds many runs of Steam, each numbering its popups afresh, so only the last run's
+  lines are read (`SteamMenu.ThisRun`): Big Picture's menu 24 was once taken for an old overlay's.
   Chrome runs without `CalculateNativeWinOcclusion`, or the page is told it is hidden.
 - **Screenshot held and the right stick is Windows' volume** (`PadVolume`), whatever has focus, as
   `WM_APPCOMMAND` from the helper's own window: a volume key goes to the focused app, and Kodi keeps

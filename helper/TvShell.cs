@@ -1460,10 +1460,20 @@ static class SteamMenu {
     static readonly System.Text.RegularExpressions.Regex OverlayCreated =
         new System.Text.RegularExpressions.Regex(@"CreatingPopup name:gamepadoverlay_uid(\d+) browser:(\d+)");
 
+    // Pure: the part of Steam's webhelper.txt its current run wrote. Steam appends each run to one
+    // log and numbers its popups and browsers afresh, so an earlier run's lines name other things.
+    public static string ThisRun(string whole) {
+        int start = (whole ?? "").LastIndexOf("Startup - webhelper launched", StringComparison.Ordinal);
+        return start < 0 ? whole ?? "" : whole.Substring(start);
+    }
+
     // Pure: the overlay process each menu view's popup number belongs to, by the browser Steam
     // created both in (`whole`, Steam's webhelper.txt from its start). Big Picture's own menu
-    // is in a browser no overlay has, so it is not in the map.
+    // is in a browser no overlay has, so it is not in the map. This run only: on 2026-12-27 17:13
+    // Big Picture's menu, popup 24, was taken for that of an overlay of 2026-12-16, so the helper
+    // never saw it open over Tubi and never gave the TV back.
     public static Dictionary<string, int> MenuOverlays(string whole) {
+        whole = ThisRun(whole);
         var byBrowser = new Dictionary<string, int>();
         foreach (System.Text.RegularExpressions.Match m in OverlayCreated.Matches(whole ?? ""))
             byBrowser[m.Groups[2].Value] = int.Parse(m.Groups[1].Value);
@@ -1598,7 +1608,7 @@ static class SteamMenu {
         Func<string> work = () => {
             string said;
             try {
-                int overlay = 0; bool wrote = false, undrawn = false;
+                int overlay = 0; bool wrote = false, undrawn = false, inBigPicture = false;
                 if (tvApp != IntPtr.Zero && bigPicture != IntPtr.Zero) {
                     uint pid; N.GetWindowThreadProcessId(tvApp, out pid);
                     undrawn = OverlaysOf((int)pid).Length == 0;
@@ -1617,6 +1627,8 @@ static class SteamMenu {
                         }
                         overlay = ShownOverlay(since, whole);
                         wrote = Shown.IsMatch(since) || ViewShown.IsMatch(since);
+                        // Steam can write Big Picture's menu as shown while the app still covers it.
+                        inBigPicture = !Shown.IsMatch(since) && BigPictureMenu.State(since, whole) != BigPictureMenu.Unknown;
                     }
                 }
                 // Only when Steam wrote no overlay line at all: one that hid a menu (Home closing
@@ -1636,7 +1648,7 @@ static class SteamMenu {
                 });
                 bool offTv = false;
                 if (w == IntPtr.Zero && app != 0 && app == offTvApp) { w = windows.FirstOrDefault(); offTv = w != IntPtr.Zero; }
-                if (overlay == 0 && undrawn && !wrote) said = BigPictureMenu.Over(tvApp, bigPicture, log, from);
+                if (overlay == 0 && undrawn && (!wrote || inBigPicture)) said = BigPictureMenu.Over(tvApp, bigPicture, log, from);
                 else if (overlay == 0) said = "left: Steam showed no overlay within 2 s (a menu closing)";
                 else if (w == IntPtr.Zero) said = "left: Steam's menu is in overlay " + overlay + " for pid " + app + ", which has no window " + (app == offTvApp ? "at all" : "on the TV");
                 else if (N.GetForegroundWindow() == w) said = "left: Steam's menu is in " + TvView.Who(w, tv) + ", which has focus";
@@ -1655,17 +1667,18 @@ static class SteamMenu {
         return null;
     }
 
-    // `TvShell.exe steam-menu-follow <log|-> <from> <x> <y> <w> <h> [<off-TV app pid>]`: Follow on
-    // that log ("-": Steam's) from that offset (-1: its end), waiting; prints what it did, exits 0;
-    // 254 on bad arguments.
+    // `TvShell.exe steam-menu-follow <log|-> <from> <x> <y> <w> <h> [<off-TV app pid> [<game pid>
+    // [<TV app window> <Big Picture window>]]]`: Follow on that log ("-": Steam's) from that offset
+    // (-1: its end), waiting; prints what it did, exits 0; 254 on bad arguments.
     public static int FollowCli(string[] args) {
-        if (args.Length < 7 || args.Length > 9) return 254;
+        if (args.Length < 7 || args.Length > 11 || args.Length == 10) return 254;
         long from; int[] r;
         if (!long.TryParse(args[2], out from)) return 254;
         try { r = args.Skip(3).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
         int offTv = args.Length >= 8 ? r[4] : 0;
-        int game = args.Length == 9 ? r[5] : 0;
-        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true, offTv, game));
+        int game = args.Length >= 9 ? r[5] : 0;
+        IntPtr app = args.Length == 11 ? new IntPtr(r[6]) : IntPtr.Zero, bp = args.Length == 11 ? new IntPtr(r[7]) : IntPtr.Zero;
+        Console.WriteLine(Follow(new Rectangle(r[0], r[1], r[2], r[3]), args[1] == "-" ? null : args[1], from, true, offTv, game, app, bp));
         return 0;
     }
 
@@ -1701,15 +1714,18 @@ static class BigPictureMenu {
     const double AwayFor = 3;         // seconds of focus elsewhere before it is somebody else's TV again
 
     static readonly System.Text.RegularExpressions.Regex MainMenu =
-        new System.Text.RegularExpressions.Regex(@"MainMenu_uid(\d+)-'[^']*': WasHidden ([01])");
+        new System.Text.RegularExpressions.Regex(@"MainMenu_uid(\d+)(?:-'[^']*')?: WasHidden ([01])");
 
     // Pure: Big Picture's menu by its last line in `text` (Steam's webhelper.txt since some point):
     // Shown, Closed, or Unknown with no line of it. A game's overlay has a MainMenu view too, told
-    // apart by `whole`, the log from Steam's start (SteamMenu.MenuOverlays).
+    // apart by `whole`, the log from Steam's start (SteamMenu.MenuOverlays). Only Steam's current
+    // run counts, and a new menu's first line, which has no title yet, says it is closed: a menu
+    // left open in a Big Picture since gone is not open.
     public static int State(string text, string whole) {
         int state = Unknown;
+        text = SteamMenu.ThisRun(text);
         Dictionary<string, int> overlays = null;
-        foreach (System.Text.RegularExpressions.Match m in MainMenu.Matches(text ?? "")) {
+        foreach (System.Text.RegularExpressions.Match m in MainMenu.Matches(text)) {
             if (overlays == null) overlays = SteamMenu.MenuOverlays(whole);
             if (!overlays.ContainsKey(m.Groups[1].Value)) state = m.Groups[2].Value == "0" ? Shown : Closed;
         }
