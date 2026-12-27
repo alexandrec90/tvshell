@@ -17,14 +17,14 @@ app = "tvshell/"
 tests = "tests/"
 unit_tests = "tests"
 
-# The interpreter this project is pinned to — the same version `pyproject.toml`'s
-# `requires-python`, mypy and ruff's `target-version` carry. A lockfile pins the
-# packages but never the interpreter, so `worktree.py provision` built an ephemeral
-# box's .venv from whatever Python happened to run it — the workstation default,
-# which is a newer release than this on most machines. Keep this in step when you
-# move the version elsewhere.
+# The interpreter this project runs on, the same version the workflows install
+# (`tests/test_runtime_pins.py` holds them equal). `pyproject.toml`'s
+# `requires-python`, mypy's `python_version` and ruff's `target-version` are the floor
+# the code still supports, not this pin, and do not move with it. A lockfile pins the
+# packages but never the interpreter, so without this `worktree.py provision` would
+# build a box's .venv from whatever Python happened to run it.
 [python]
-version = "3.12"
+version = "3.14"
 
 # How a finished session's work reaches the default branch: `direct`, by the owner's
 # decision (2026-11-23): a fix for the TV is needed at once, and a PR waiting on a gate
