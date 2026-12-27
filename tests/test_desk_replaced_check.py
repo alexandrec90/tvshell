@@ -148,6 +148,42 @@ def test_report_reads_the_log_and_survives_none(monkeypatch, tmp_path, capsys):
     assert "woken_after_replacement = 0" in capsys.readouterr().out
 
 
+def start(at: str, pid: int, built: str) -> str:
+    return line(
+        at, pid, f"helper started: C:\\TvShell\\TvShell.exe built 2026-12-25 {built}; displays x"
+    )
+
+
+def test_a_return_before_the_install_had_finished_counts():
+    """The checker, 2026-12-27: an install ends minutes after it replaced the helper, once its
+    tests have run, and the owner came back 90 s after the replacement."""
+    before = (start("20:00:00", 1, "19:59"), OLD, STANDBY, start("21:20:44", 2, "21:20"), NEW)
+    finished = datetime(2026, 12, 25, 21, 25, 14)
+    assert measured(*before, lit("21:22:14"), FOCUS, since=finished) == (0, 1)
+    assert measured(*before, lit("21:22:14"), WOKEN, FOCUS, since=finished) == (1, 0)
+    # the same build started again before the install finished, by a restart of the PC say
+    again = start("21:24:00", 3, "21:20")
+    assert measured(*before, lit("21:22:14"), again, since=finished) == (0, 1)
+
+
+def test_an_older_helpers_replacement_is_history():
+    before = (start("20:00:00", 1, "19:59"), OLD, STANDBY, start("21:20:44", 2, "21:20"), NEW)
+    newer = start("21:40:00", 3, "21:39")
+    finished = datetime(2026, 12, 25, 21, 45)
+    assert measured(*before, lit("21:22:14"), FOCUS, newer, since=finished) == (0, 0)
+    # a build tried after the install is not the one the install put in place
+    assert measured(
+        *before, lit("21:22:14"), FOCUS, newer, since=datetime(2026, 12, 25, 21, 30)
+    ) == (0, 1)
+
+
+def test_the_start_line_is_the_helpers_own():
+    source = (REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
+    said = 'Cfg.Log("helper started: " + Application.ExecutablePath + " built " + built + "; '
+    assert said in source
+    assert 'ToString("yyyy-MM-dd HH:mm")' in source
+
+
 def test_the_check_bounds_both_readings():
     found = tomllib.loads((REPO / "checks" / "desk-replaced.toml").read_text(encoding="utf-8"))
     assert found["case"] == "woken_after_replacement"

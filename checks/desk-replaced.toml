@@ -4,6 +4,9 @@
 # helper at 21:20:44 with the screens off, and at 21:22:14 the owner moved the mouse: Windows lit
 # the primary Dell, and the new helper, which did not know of the standby, left the second dark.
 #
+# Counted from the moment the last install replaced the helper, not from the end of that install,
+# which its tests put minutes later: the owner came back 90 s after the replacement.
+#
 # To make the case: leave the desk for over ten minutes, have a deploy replace the helper
 # meanwhile, and come back to the mouse.
 

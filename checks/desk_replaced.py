@@ -21,8 +21,10 @@ Dell alone it is proof, since no other monitor is asked.
 Somebody is back when Windows lights the displays for their input or, where the TV held the
 displays on and Windows has nothing to light, when the helper starts a wake.
 
-Counted from DEVKIT_ACCEPTANCE_SINCE, this PC's last clean install, by when somebody came back:
-the standby itself is from before the install that replaced the helper. Only a standby ordered by
+Counted by when somebody came back, from the first start of the helper that this PC's last clean
+install put in place (`replaced_at`). DEVKIT_ACCEPTANCE_SINCE is when that install finished, its
+tests included: on 2026-12-27 that was 4.5 min after the helper was replaced, and the owner had come
+back 90 s after the replacement. The standby itself is from before it. Only a standby ordered by
 a helper that remembers it counts, known by the line it writes as it starts: the last helper
 without the fix left nothing for the first with it to read. Stdlib only, as devkit runs it with
 the machine's Python.
@@ -49,6 +51,7 @@ WOKEN = "input or media at the desk -> desk monitor back on"
 EACH_AFTER_WAKE = "desk monitors after the wake: "
 WOKEN_FIRST = "sleep -> desk monitor woken first"
 CLOSING = "helper closing ("  # an orderly end wakes them itself
+STARTED = re.compile(r"^helper started: .* built (\d{4}-\d\d-\d\d \d\d:\d\d);")
 LIT = re.compile(r"^displays lit again -> .*\(last input (\d+) s ago,")
 POWER = re.compile(r"\w+=(-?\d+)(?:,|$)")
 ON = 1  # VCP 0xD6
@@ -143,10 +146,26 @@ class Standby:
             self.replaced(when, message)
 
 
-def measure(lines: Iterable[str], since: datetime, now: datetime) -> dict[str, int]:
+def replaced_at(found: list[tuple[datetime, str, str]], installed: datetime) -> datetime:
+    """When the helper running at `installed`, the end of an install, first started: its build may
+    have been started again since, by a restart of the PC say. `installed` when the log no longer
+    has that start. Pure."""
+    starts = [
+        (when, build.group(1))
+        for when, _, message in found
+        if when <= installed and (build := STARTED.match(message))
+    ]
+    if not starts:
+        return installed
+    running = max(starts)[1]
+    return min(when for when, build in starts if build == running)
+
+
+def measure(lines: Iterable[str], installed: datetime, now: datetime) -> dict[str, int]:
     """Both readings, by name. Pure."""
-    standby = Standby(since)
-    for when, pid, message in events(lines):
+    found = events(lines)
+    standby = Standby(replaced_at(found, installed))
+    for when, pid, message in found:
         standby.read(when, pid, message)
     standby.overdue(now)
     return {
@@ -165,10 +184,10 @@ def main(argv: list[str]) -> int:
     rep = sub.add_parser("report")
     rep.add_argument("log_dir", type=Path)
     args = parser.parse_args(argv)
-    installed = os.environ.get("DEVKIT_ACCEPTANCE_SINCE")
-    since = datetime.fromisoformat(installed) if installed else datetime.min
+    since = os.environ.get("DEVKIT_ACCEPTANCE_SINCE")
+    installed = datetime.fromisoformat(since) if since else datetime.min
     lines = _read(args.log_dir / "tvshell.old.log") + _read(args.log_dir / "tvshell.log")
-    for name, value in measure(lines, since, datetime.now()).items():
+    for name, value in measure(lines, installed, datetime.now()).items():
         print(f"{name} = {value}")
     return 0
 

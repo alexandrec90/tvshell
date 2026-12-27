@@ -1,7 +1,9 @@
 """`checks/desk_wake.py`: the measurement behind the `dell-wake` acceptance check.
 
 It must count a DDC "off" from monitor-idle-off.ps1 inside a period Windows had the screens
-off, and a TV resolution fix that re-applied the whole layout, and nothing else.
+off, and a TV resolution fix that re-applied the whole layout, and nothing else. And it must
+wait for a night the owner came back from without marking the Dell's picture as wrong: it had
+passed with no such night and with such a mark (the checker, 2026-12-27).
 """
 
 import importlib.util
@@ -11,6 +13,8 @@ import sys
 import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "checks" / "desk_wake.py"
@@ -48,11 +52,12 @@ IDLE_FIXED = IDLE_NIGHT.replace("02:38:06 idle 604.734s", "02:37:17 idle 570.201
 
 
 def measured(helper: str, idle: str, since: datetime = EPOCH) -> dict[str, int]:
-    return desk_wake.measure(helper.splitlines(), idle.splitlines(), since, NOW)
+    return desk_wake.measure(helper.splitlines(), idle.splitlines(), since, NOW, EPOCH)
 
 
 def test_the_night_the_dell_woke_half_width_counts_both_causes():
     assert measured(HELPER_NIGHT, IDLE_NIGHT) == {
+        "nights_woken_whole": 0,
         "ddc_off_while_screens_off": 1,
         "whole_layout_tv_fixes": 1,
         "screens_off_periods": 1,
@@ -63,6 +68,7 @@ def test_the_night_the_dell_woke_half_width_counts_both_causes():
 
 def test_the_fixed_night_counts_neither():
     assert measured(HELPER_FIXED, IDLE_FIXED) == {
+        "nights_woken_whole": 0,
         "ddc_off_while_screens_off": 0,
         "whole_layout_tv_fixes": 0,
         "screens_off_periods": 1,
@@ -102,6 +108,7 @@ def test_another_roles_lines_do_not_count():
     )
     idle = "2026-12-14 10:30:00 idle 600.000s -> off: \\\\.\\DISPLAY5\n"
     assert measured(helper, idle) == {
+        "nights_woken_whole": 0,
         "ddc_off_while_screens_off": 0,
         "whole_layout_tv_fixes": 0,
         "screens_off_periods": 0,
@@ -116,7 +123,94 @@ def test_lines_before_since_do_not_count():
     assert found["whole_layout_tv_fixes"] == 0
 
 
-def test_since_is_the_latest_of_a_day_ago_and_each_file(tmp_path):
+def test_an_off_in_a_night_the_install_cut_in_two_still_counts():
+    # the helper was installed at 02:00, with the screens off since before
+    helper = (
+        "2026-12-14 01:00:00.000 INFO  helper[1] Windows turned the displays off or dimmed\n"
+        "2026-12-14 02:00:00.000 INFO  helper[2] helper started: x\n"
+        "2026-12-14 02:00:00.012 INFO  helper[2] Windows turned the displays off or dimmed\n"
+        "2026-12-14 03:00:00.000 INFO  helper[2] desk idle, ahead of Windows' timeout -> second desk monitor to standby\n"
+        "2026-12-14 09:00:00.000 INFO  helper[2] Windows turned the displays on\n"
+    )
+    found = measured(helper, "", since=datetime(2026, 12, 14, 2, 30))
+    assert found["ddc_off_while_screens_off"] == 1
+    assert found["screens_off_periods"] == 1
+
+
+def test_a_helper_started_with_the_screens_on_ends_the_period_before_it():
+    helper = (
+        "2026-12-14 01:00:00.000 INFO  helper[1] Windows turned the displays off or dimmed\n"
+        "2026-12-14 02:00:00.000 INFO  helper[2] helper started: x\n"
+        "2026-12-14 03:00:00.000 INFO  helper[2] desk idle, ahead of Windows' timeout -> second desk monitor to standby\n"
+    )
+    found = measured(helper, "")
+    assert found["ddc_off_while_screens_off"] == 0
+    assert found["screens_off_periods"] == 1
+
+
+def night(*lines: tuple[str, str]) -> str:
+    return "".join(f"2026-12-14 {at}.000 INFO  helper[1] {message}\n" for at, message in lines)
+
+
+OFF, LIT, BACK_ON = desk_wake.SCREENS_OFF, desk_wake.SCREENS_ON, desk_wake.WOKEN
+BY_HAND = "focus -> explorer[11776] on desk"
+# 2026-12-19 from the real log, on this file's date: at 06:11 and at 11:04 one input lit the
+# screens and nobody stayed; from 11:24 somebody used the desk.
+ASLEEP = (("00:48:43", OFF), ("06:11:54", LIT), ("06:11:58", BACK_ON), ("06:21:52", OFF))
+RETURN = (("11:24:11", LIT), ("11:24:15", BACK_ON), ("11:24:19", BY_HAND), ("11:37:17", OFF))
+
+
+def nights(*lines: tuple[str, str]) -> int:
+    return measured(night(*lines), "")["nights_woken_whole"]
+
+
+def test_a_night_counts_once_somebody_has_used_the_desk():
+    assert nights(*ASLEEP) == 0
+    assert nights(*ASLEEP, *RETURN) == 1
+    assert nights(*ASLEEP, *RETURN, ("11:39:24", LIT), ("11:39:27", BACK_ON)) == 1  # once
+    assert nights(*ASLEEP, *RETURN[:-1]) == 1  # still at it
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        (("08:48:43", OFF), *RETURN),  # not a night
+        (*ASLEEP, *RETURN[:2], RETURN[3]),  # no window focused
+        (*ASLEEP, *RETURN[:2], ("11:24:19", "focus -> pythonw[1] on desk"), RETURN[3]),
+        (*ASLEEP, *RETURN[:2], ("11:24:19", 'focus -> chrome[1] "x" on tv'), RETURN[3]),
+        (*ASLEEP, RETURN[0], *RETURN[2:]),  # the second Dell never answered its wake
+        (*ASLEEP, *RETURN[:3], ("11:34:17", OFF)),  # Windows' own timeout: one input
+        (*ASLEEP, *RETURN[:3], ("11:30:00", "power: Suspend"), RETURN[3]),
+        # the PC slept, as it did not the night of the fault
+        (("00:48:43", OFF), ("00:48:50", "power: Suspend"), *RETURN),
+        # nobody saw the screens come on: the PC was off meanwhile
+        (("00:48:43", OFF), ("11:20:00", "helper started: x"), *RETURN[1:]),
+    ],
+)
+def test_what_is_no_night_the_owner_saw_the_end_of(lines):
+    assert nights(*lines) == 0
+
+
+def test_a_helper_replaced_in_the_night_does_not_end_it():
+    replaced = (("03:00:00", "helper started: x"), ("03:00:00", OFF))
+    assert nights(ASLEEP[0], *replaced, *RETURN) == 1
+
+
+def test_a_night_the_owner_marked_is_not_a_whole_one():
+    marked = night(*ASLEEP, *RETURN) + WOKE_WRONG_LINE.replace("11:12:00", "11:30:00")
+    found = measured(marked, "")
+    assert found["nights_woken_whole"] == 0
+    assert found["owner_marked_wrong_wakes"] == 1
+
+
+def test_nights_count_from_their_own_start():
+    lines = night(*ASLEEP, *RETURN).splitlines()
+    late = datetime(2026, 12, 14, 11, 50)
+    assert desk_wake.measure(lines, [], late, NOW, EPOCH)["nights_woken_whole"] == 1
+    assert desk_wake.measure(lines, [], EPOCH, NOW, late)["nights_woken_whole"] == 0
+
+
+def test_since_is_the_newest_file_and_a_day_ago_without_one(tmp_path):
     assert desk_wake.since_of([], NOW) == NOW - timedelta(hours=24)
     assert desk_wake.since_of([tmp_path / "missing.exe"], NOW) == NOW - timedelta(hours=24)
     older, newer = tmp_path / "TvShell.exe", tmp_path / "monitor-idle-off.ps1"
@@ -127,6 +221,9 @@ def test_since_is_the_latest_of_a_day_ago_and_each_file(tmp_path):
         path.write_bytes(b"")
         os.utime(path, (when.timestamp(), when.timestamp()))
     assert desk_wake.since_of([older, newer], NOW) == datetime(2026, 12, 14, 10, 0)
+    # a fault of the installed code stays one after a day
+    week_on = NOW + timedelta(days=7)
+    assert desk_wake.since_of([older, newer], week_on) == datetime(2026, 12, 14, 10, 0)
 
 
 def test_report_reads_both_helper_logs_and_the_idle_log(tmp_path, capsys):
@@ -139,11 +236,12 @@ def test_report_reads_both_helper_logs_and_the_idle_log(tmp_path, capsys):
     idle.write_text(IDLE_NIGHT, encoding="utf-8")
     assert desk_wake.report(tmp_path, idle, [], NOW) == 0
     assert capsys.readouterr().out.splitlines() == [
+        "owner_marked_wrong_wakes = 0",
+        "nights_woken_whole = 0",
         "ddc_off_while_screens_off = 1",
         "whole_layout_tv_fixes = 2",
         "screens_off_periods = 1",
         "tv_fixes = 2",
-        "owner_marked_wrong_wakes = 0",
     ]
 
 
@@ -186,6 +284,18 @@ def test_missing_logs_read_as_empty(tmp_path, capsys):
 
 def test_the_check_bounds_what_the_script_prints():
     check = tomllib.loads((REPO / "checks" / "dell-wake.toml").read_text(encoding="utf-8"))
-    assert check["measure"]["ddc_off_while_screens_off"] == {"max": 0}
-    assert check["measure"]["whole_layout_tv_fixes"] == {"max": 0}
+    assert check["case"] == "nights_woken_whole"
+    assert check["measure"] == {
+        "owner_marked_wrong_wakes": {"max": 0},
+        "nights_woken_whole": {"min": 1},
+        "ddc_off_while_screens_off": {"max": 0},
+        "whole_layout_tv_fixes": {"max": 0},
+    }
     assert "desk_wake.py" in check["run"][0]
+
+
+def test_the_messages_are_the_helpers_own():
+    source = (REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
+    assert f'Cfg.Log("{desk_wake.WOKEN}"' in source
+    assert f'Cfg.Log("{desk_wake.STARTED}"' in source
+    assert 'Cfg.Log("power: " + e.Mode)' in source

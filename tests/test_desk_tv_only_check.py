@@ -2,8 +2,8 @@
 
 It must count a standby only when every desk monitor read as in standby and then as on, see a
 monitor left lit under the TV or dark under somebody, and take nothing else for either.
-Regression: it counted the helper's "to standby" line, which one Dell of the two is enough for
-(the checker, 2026-12-16).
+Regressions: it counted the helper's "to standby" line, which one Dell of the two is enough for
+(the checker, 2026-12-16), and a standby with nothing playing on the TV (the checker, 2026-12-27).
 """
 
 import importlib.util
@@ -69,10 +69,46 @@ WHOLE = standby("DISPLAY1=4,DISPLAY5=4") + wake("DISPLAY1=1,DISPLAY5=1")
 NOW = datetime(2026, 12, 14, 18, 0, 0)  # two hours after `line`'s
 
 
+def watched(*looks: tuple[str, int]) -> str:
+    """tv-watch.log, by the time of each look and whether the title was playing."""
+    return "".join(f"2026-12-14 {at} service=tubi playing={on} title=1\n" for at, on in looks)
+
+
+PLAYING = watched(("15:59:29", 1), ("16:00:30", 1))
+
+
 def measured(
-    log: str, read: str = HELD, since: datetime = EPOCH, now: datetime = NOW
+    log: str,
+    read: str = HELD,
+    since: datetime = EPOCH,
+    now: datetime = NOW,
+    watch: str = PLAYING,
 ) -> dict[str, int]:
-    return check.measure(read, log.splitlines(), since, now)
+    return check.measure(read, log.splitlines(), since, now, watch.splitlines())
+
+
+@pytest.mark.parametrize(
+    "watch",
+    [
+        "",  # only Steam on the TV, a game being launched: 2026-12-25 16:06:47
+        watched(("15:59:29", 0), ("16:00:30", 0)),  # paused
+        watched(("15:59:29", 1)),  # closed before the next look
+        watched(("16:00:30", 1)),
+        watched(("15:58:20", 1), ("16:00:30", 1)),  # a look missing: opened again meanwhile
+        watched(("15:59:00", 1), ("15:59:50", 0), ("16:00:30", 1)),  # the nearest look decides
+        watched(("15:59:29", 1), ("16:00:30", 0), ("16:01:20", 1)),
+    ],
+)
+def test_a_standby_with_nothing_playing_on_the_tv_is_not_the_case(watch):
+    found = measured(WHOLE, watch=watch)
+    assert found["tv_only_standbys"] == 0
+    assert found["desk_standbys_nothing_seen_playing"] == 1
+
+
+def test_the_watch_line_is_the_helpers_own():
+    source = (REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
+    assert '"service=" + service + " playing=" + (playing ? 1 : 0) + " title="' in source
+    assert '"tv-watch.log"' in source
 
 
 @pytest.mark.parametrize(("minute", "fault"), [(14, 0), (15, 1)])
@@ -256,6 +292,7 @@ def test_report_reads_both_logs_and_survives_their_absence(monkeypatch, tmp_path
     assert "tv_only_standbys = 0" in capsys.readouterr().out
     (tmp_path / "tvshell.old.log").write_text(WHOLE, encoding="utf-8")
     (tmp_path / "tvshell.log").write_text(line(check.REFUSED), encoding="utf-8")
+    (tmp_path / "tv-watch.log").write_text(PLAYING, encoding="utf-8")
     assert check.main([*args, "--since", "2026-12-14T11:00:00"]) == 0
     out = capsys.readouterr().out
     assert "tv_only_standbys = 1" in out
@@ -266,6 +303,7 @@ def test_the_check_waits_for_the_case_and_bounds_every_reading():
     spec_toml = tomllib.loads((REPO / "checks" / "desk-tv-only.toml").read_text(encoding="utf-8"))
     assert spec_toml["case"] == "tv_only_standbys"
     bounds = spec_toml["measure"]
-    assert set(bounds) == set(measured(WHOLE)) - {"desk_standby_unread"}
+    unbounded = {"desk_standby_unread", "desk_standbys_nothing_seen_playing"}
+    assert set(bounds) == set(measured(WHOLE)) - unbounded
     assert bounds.pop("tv_only_standbys") == {"min": 1}
     assert all(bound == {"max": 0} for bound in bounds.values())
