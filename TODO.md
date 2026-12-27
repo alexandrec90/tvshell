@@ -13,7 +13,9 @@
 ## Known gaps
 
 - [ ] **The C# helper has no unit tests**, only the compile check in the `local` tier.
-      The pure parts are testable once extracted from the Win32 calls: which window the
+      `FocusRules` (Steam-on-TV, which key presses are held back) is extracted and tested
+      through `focus-rule`, as `TvDisplay.Pick` is through `pick-tv`.
+      The other pure parts are testable once extracted from the Win32 calls: which window the
       controller should focus (`OnPadReport`'s priority), which screen a game launch
       chose (mode file vs process start time), Switch Pro report decoding, the
       launcher's last-channel pick from `PVR.GetChannels`. A second, tiny C# test exe
@@ -24,7 +26,8 @@
       applying if an add-on update rewrites those lines. Log when a patch target is
       missing rather than only when a patch is applied.
 - [ ] Steam settings this setup relies on are set by hand in Steam's UI and are not
-      reproducible from here: Desktop Layout joysticks = None, screensaver off while
+      reproducible from here: Desktop Layout joysticks = None (and its buttons blank,
+      or a press while the desk has focus acts there as a key or click), screensaver off while
       playing, Steam Input enabled for the game tile.
 - [ ] `game.cfg` parsing is duplicated in C# (`Game.Load`) and Python
       (`tiles.parse_cfg`); a test feeding both the same file would keep them agreeing.

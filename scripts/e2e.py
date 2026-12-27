@@ -121,6 +121,10 @@ def pytest_argv(report: Path, named: Sequence[str] = ()) -> list[str]:
         "uv",
         "run",
         "--frozen",
+        # pytest is in the dev extra: without it, a checkout with no .venv gets one lacking
+        # pytest, and every later run that reuses it fails the same way.
+        "--extra",
+        "dev",
         "python",
         "-m",
         "pytest",

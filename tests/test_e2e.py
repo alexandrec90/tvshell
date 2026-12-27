@@ -87,6 +87,14 @@ def test_pytest_argv_selects_marker_after_addopts():
     assert argv[-1] == "--junitxml=r.xml"
 
 
+def test_pytest_argv_installs_the_dev_extra():
+    # regression: on a checkout with no .venv, `uv run` built one without the dev extra,
+    # so pytest was missing there and in every later run that reused that .venv
+    argv = e2e.pytest_argv(Path("r.xml"))
+    assert argv[argv.index("--extra") + 1] == "dev"
+    assert argv.index("--extra") < argv.index("python")
+
+
 def test_main_runs_pytest_and_reports(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(e2e, "REPORT", tmp_path / "logs" / "e2e-junit.xml")
     monkeypatch.setattr(e2e, "REPO_ROOT", tmp_path)

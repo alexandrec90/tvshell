@@ -51,6 +51,10 @@ argument is a launcher a Steam tile runs. The non-obvious constraints:
 - **Steam only sends the controller to the focused window**, so a controller press
   focuses the app on the TV — but only when focus is on the desk display. Pulling focus
   between windows already on the TV fights Steam's own menu (Home button).
+- **The keyboard belongs to the desk display**, but Windows has one focus for every
+  device. So a physical key press while the TV has focus is held back (a low-level hook
+  on its own thread) and focus returns to the desk window that last had it. Injected
+  keys pass: Steam's on-screen keyboard and Steam Input's key mappings arrive that way.
 - **Steam hides Big Picture while a game runs**; that is not "closed". Reopening it then
   covers the game with a black screen.
 - **Kodi cannot be placed on a monitor reliably**, so it runs windowed and the helper

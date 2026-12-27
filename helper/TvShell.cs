@@ -7,7 +7,8 @@
 //                               store launcher so Steam Input (controller) attaches. On the TV.
 //   TvShell.exe launch-desk  -> desktop shortcut: same, but the game goes to the desk display.
 // The game is optional and named only in game.cfg beside the exe, never in this source.
-// Nothing here touches any program's memory or sends inputs; it only moves windows.
+// Nothing here touches any program's memory or sends inputs. It moves windows and focus, and
+// holds back a physical key press aimed at the TV (the keyboard belongs to the desk display).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -124,6 +125,38 @@ static class TvDisplay {
     }
 }
 
+// Pure focus decisions, kept apart from the Win32 calls so the tests reach them through
+// `TvShell.exe focus-rule ...` (exit 1 = yes, 0 = no, 254 = bad arguments).
+static class FocusRules {
+    static readonly string[] SteamProcesses = { "steamwebhelper", "steam", "gameoverlayui", "gameoverlayui64" };
+
+    // Steam's own window (Big Picture, its in-game menu) has focus on the TV. The ordinary Steam
+    // client on the desk display does not count, or a controller press could never take focus
+    // to the TV while it is in front.
+    public static bool SteamOnTv(string process, bool focusOnDesk) {
+        return !focusOnDesk && SteamProcesses.Contains((process ?? "").ToLowerInvariant());
+    }
+
+    // A key press from the physical keyboard while the TV has focus is held back, and focus goes
+    // back to the desk display. Injected keys pass: Steam's on-screen keyboard and Steam Input's
+    // controller-to-key mappings (Kodi's) arrive that way. Releases pass too, so a key held
+    // down when the controller took focus is never left stuck.
+    public static bool HoldKey(bool enabled, bool keyDown, bool injected, bool focusOnTv) {
+        return enabled && keyDown && !injected && focusOnTv;
+    }
+
+    //   focus-rule steam <process> <focus on desk 0|1>
+    //   focus-rule key <enabled> <key down> <injected> <focus on TV>   (each 0|1)
+    public static int Cli(string[] args) {
+        Func<string, bool> bit = s => s == "0" || s == "1";
+        if (args.Length == 4 && args[1] == "steam" && bit(args[3]))
+            return SteamOnTv(args[2], args[3] == "1") ? 1 : 0;
+        if (args.Length == 6 && args[1] == "key" && args.Skip(2).All(bit))
+            return HoldKey(args[2] == "1", args[3] == "1", args[4] == "1", args[5] == "1") ? 1 : 0;
+        return 254;
+    }
+}
+
 static class N {
     public delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
@@ -158,6 +191,13 @@ static class N {
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] public static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] d, uint n, uint size);
     [DllImport("user32.dll")] public static extern uint GetRawInputData(IntPtr h, uint cmd, IntPtr data, ref uint size, uint hdr);
+    public delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr mod, uint thread);
+    [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);
+    [DllImport("kernel32.dll")] public static extern IntPtr GetModuleHandle(string name);
+    [DllImport("user32.dll")] public static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumDisplayDevices(string dev, uint i, ref DISPLAY_DEVICE dd, uint flags);
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct DISPLAY_DEVICE {
         public int cb;
@@ -219,6 +259,7 @@ static class Program {
         Game.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "game.cfg"));
         string mode = args.Length > 0 ? args[0].ToLowerInvariant() : "";
         if (mode == "pick-tv") return TvDisplay.Cli(args);
+        if (mode == "focus-rule") return FocusRules.Cli(args);
         TvDisplay.Load(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tv.cfg"));
         if (mode == "launch") return Launcher.Run();
         if (mode == "kodi") return KodiLauncher.Run(args.Length > 1 ? args[1].ToLowerInvariant() : "tv");
@@ -435,7 +476,7 @@ static class YouTubeLauncher {
 class Helper : Form {
     NotifyIcon tray;
     System.Windows.Forms.Timer timer;
-    ToolStripMenuItem miTv, miDesk, miBp, miMouse;
+    ToolStripMenuItem miTv, miDesk, miBp, miMouse, miKeys;
     bool keepBp = true, lockMouse = true;
     System.Windows.Forms.Timer mouseTimer;
     int reclips = 0; DateTime reclipLogged = DateTime.Now;
@@ -457,8 +498,9 @@ class Helper : Form {
             lockMouse = !lockMouse; miMouse.Checked = lockMouse;
             if (!lockMouse) { N.RECT all = new N.RECT { L = -32000, T = -32000, R = 32000, B = 32000 }; N.ClipCursor(ref all); }
         }) { Checked = true };
+        miKeys = new ToolStripMenuItem("Keep keyboard on desk display", null, (s, e) => { keepKeyboard = !keepKeyboard; miKeys.Checked = keepKeyboard; }) { Checked = true };
         if (Game.Configured) menu.Items.AddRange(new ToolStripItem[] { miTv, miDesk, new ToolStripSeparator() });
-        menu.Items.AddRange(new ToolStripItem[] { miBp, miMouse,
+        menu.Items.AddRange(new ToolStripItem[] { miBp, miMouse, miKeys,
             new ToolStripMenuItem("Open log", null, (s, e) => { try { Process.Start("notepad.exe", Cfg.LogFile); } catch { } }),
             new ToolStripSeparator(), new ToolStripMenuItem("Exit", null, (s, e) => Close()) });
         Icon ico = SystemIcons.Application;
@@ -470,8 +512,9 @@ class Helper : Form {
         timer.Tick += (s, e) => { try { Tick(); } catch (Exception ex) { Cfg.Log("tick error: " + ex.Message); } };
         timer.Start();
         mouseTimer = new System.Windows.Forms.Timer { Interval = 100 };
-        mouseTimer.Tick += (s, e) => { try { KeepMouseOnDesk(); } catch { } };
+        mouseTimer.Tick += (s, e) => { try { KeepMouseOnDesk(); } catch { } try { NoteDeskFocus(); } catch { } };
         mouseTimer.Start();
+        StartKeyboardGuard();
         Cfg.Log("helper started");
         EnsurePlutoRealAds();
     }
@@ -529,6 +572,73 @@ class Helper : Form {
         if ((DateTime.Now - reclipLogged).TotalMinutes >= 10) { Cfg.Log("mouse re-confined " + reclips + "x in last period"); reclips = 0; reclipLogged = DateTime.Now; }
     }
 
+    // The keyboard belongs to the desk display. After the controller has taken focus to the TV,
+    // the next physical key press is held back and focus returns to the desk window that last had
+    // it, so the key never reaches the TV. The hook runs on its own thread: a low-level hook stalls
+    // every keyboard in the session while its thread is busy, and Tick can take a while.
+    static volatile bool keepKeyboard = true;
+    static volatile object tvBounds;     // the TV's bounds (a boxed Rectangle) from Tick; null = no TV
+    N.HookProc keyHook;                  // held, so the collector never frees the hook's delegate
+    IntPtr lastDesk = IntPtr.Zero;       // the desk window that last had focus
+    DateTime lastKeyReturn = DateTime.MinValue;
+
+    void StartKeyboardGuard() {
+        var t = new Thread(() => {
+            keyHook = OnKey;
+            if (N.SetWindowsHookEx(13 /*WH_KEYBOARD_LL*/, keyHook, N.GetModuleHandle(null), 0) == IntPtr.Zero) {
+                Cfg.Log("keyboard hook unavailable: the keyboard can reach the TV");
+                return;
+            }
+            Application.Run();
+        }) { IsBackground = true, Name = "keyboard guard" };
+        t.SetApartmentState(ApartmentState.STA);
+        t.Start();
+    }
+
+    IntPtr OnKey(int code, IntPtr w, IntPtr l) {
+        if (code >= 0) {
+            int msg = w.ToInt32();
+            bool down = msg == 0x100 /*WM_KEYDOWN*/ || msg == 0x104 /*WM_SYSKEYDOWN*/;
+            bool injected = (Marshal.ReadInt32(l, 8) & 0x10 /*LLKHF_INJECTED*/) != 0;
+            if (FocusRules.HoldKey(keepKeyboard, down, injected, ForegroundOnTv())) {
+                if ((DateTime.Now - lastKeyReturn).TotalMilliseconds > 300) {
+                    lastKeyReturn = DateTime.Now;
+                    BeginInvoke((Action)ReturnFocusToDesk);
+                }
+                return new IntPtr(1);
+            }
+        }
+        return N.CallNextHookEx(IntPtr.Zero, code, w, l);
+    }
+
+    // Cheap enough for the hook: no display enumeration, only the bounds Tick cached.
+    static bool ForegroundOnTv() {
+        var o = tvBounds; if (o == null) return false;
+        var r = N.Rect(N.GetForegroundWindow());
+        return ((Rectangle)o).Contains(new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
+    }
+
+    void ReturnFocusToDesk() {
+        if (!FocusIsOnTv()) return;
+        IntPtr target = lastDesk;
+        if (!OnDesk(target)) { N.POINT p; N.GetCursorPos(out p); target = N.GetAncestor(N.WindowFromPoint(p), 2); }
+        if (!OnDesk(target)) target = N.GetShellWindow();
+        N.Focus(target);
+        Cfg.Log("keyboard used while the TV had focus -> focus back on the desk display" + (N.GetForegroundWindow() == target ? "" : " (refused)"));
+    }
+
+    void NoteDeskFocus() {
+        var fg = N.GetForegroundWindow();
+        uint pid; N.GetWindowThreadProcessId(fg, out pid);
+        if (pid != (uint)Process.GetCurrentProcess().Id && OnDesk(fg)) lastDesk = fg;
+    }
+
+    static bool OnDesk(IntPtr h) {
+        if (h == IntPtr.Zero || !N.IsWindow(h) || !N.IsWindowVisible(h) || N.IsIconic(h)) return false;
+        var r = N.Rect(h);
+        return Desk().Bounds.Contains(new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
+    }
+
     // Controller press -> focus whatever is on the TV, because Steam only sends the controller
     // to the focused window.
     bool padSeen = false;
@@ -566,10 +676,12 @@ class Helper : Form {
         }
     }
 
-    // True when a Steam window (Big Picture, its in-game menu) is the focused window.
+    // True when a Steam window on the TV (Big Picture, its in-game menu) is the focused window.
     static bool SteamInFront() {
         uint pid; N.GetWindowThreadProcessId(N.GetForegroundWindow(), out pid);
-        try { var n = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); return n == "steamwebhelper" || n == "steam" || n == "gameoverlayui" || n == "gameoverlayui64"; } catch { return false; }
+        string n = "";
+        try { n = Process.GetProcessById((int)pid).ProcessName; } catch { }
+        return FocusRules.SteamOnTv(n, FocusIsOnDesk());
     }
 
     // True when the focused window sits on the TV (Kodi, Big Picture, Steam's menu, a game on the TV).
@@ -726,6 +838,7 @@ class Helper : Form {
 
     void Tick() {
         var tv = Tv();
+        tvBounds = tv == null ? null : (object)tv.Bounds;
 
         // --- the game ---
         var procs = Game.Running();
