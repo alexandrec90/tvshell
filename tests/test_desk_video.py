@@ -163,15 +163,18 @@ def test_the_acceptance_check_reads_the_line_the_helper_writes(exe):
 # A window that repaints every 50 ms, or never: a muted video, and a still page. A near-black
 # speck in the corner, never focused: every deploy runs this while someone may be at the PC, and
 # at 48x36 in light greys the owner saw a blinking square over their game and asked what it was.
+# Seven shades, each a DeskVideo.Delta from the rest: the cycle (330 to 440 ms, as Windows' timer
+# allows) outlasts the helper's gap between frames (220 ms and the read). Three shades came round
+# in 150 to 190 ms, so frames could keep landing on one shade and the moving window read as still.
 WINDOW = """
 import sys, tkinter
 root = tkinter.Tk()
 root.overrideredirect(True)
 root.attributes("-topmost", True)
 root.geometry("6x5+0+0")
-colours = ["#000000", "#0c0c0c", "#060606"]
+colours = ["#" + f"{grey:02x}" * 3 for grey in range(0, 14, 2)]
 def paint(n=0):
-    root.configure(bg=colours[n % 3])
+    root.configure(bg=colours[n % len(colours)])
     if sys.argv[1] == "moving":
         root.after(50, paint, n + 1)
 paint()

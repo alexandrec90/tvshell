@@ -20,7 +20,7 @@ game's process name: write `thegame` in its place. Nothing checks this before a 
 | Layer | Choice |
 | --- | --- |
 | The helper | C#, one file (`helper/TvShell.cs`), built by .NET Framework's `csc.exe` |
-| Tooling | Python 3.12, standard library only (`tvshell/`) |
+| Tooling | Python 3.14, standard library only (`tvshell/`) |
 | Tests | pytest; the `ci_e2e` tier (`scripts/e2e.py --ci`, on a Windows runner) compiles and runs the helper |
 | Lint | ruff, mypy |
 
