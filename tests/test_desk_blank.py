@@ -284,6 +284,30 @@ def test_step(exe, act, stage, replies, left, early):
     assert done.stdout.strip() == f"early={early}"
 
 
+# `checks/desk_replaced.py` counts a desk left dark from this line: a refused wake wrote nothing, so
+# with the TV holding the displays on a Dell that stayed dark was never seen.
+@pytest.mark.parametrize(
+    ("reads", "left", "said"),
+    [
+        (["-1", "4", "-1"], ALL, ["waking"]),  # refused and retried: said once
+        (["-1", "1"], NONE, ["waking", "back on"]),
+        (["1", "1"], NONE, ["waking", "back on", "waking", "back on"]),  # two wakes
+    ],
+)
+def test_a_wake_is_logged_as_it_starts_and_not_at_each_retry(exe, reads, left, said):
+    command = [str(exe), "desk-blank", "wakes", *reads]
+    with subprocess.Popen(command) as helper:  # noqa: S603 - our own build
+        assert helper.wait(timeout=30) == left
+    log = Path(os.environ["LOCALAPPDATA"]) / "TvShell" / "tvshell.log"
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
+    words = {
+        "input or media at the desk -> waking the desk monitors in standby": "waking",
+        "input or media at the desk -> desk monitor back on": "back on",
+    }
+    mine = [line.partition(f" desk-blank[{helper.pid}] ")[2] for line in lines]
+    assert [words[message] for message in mine if message in words] == said
+
+
 # Regression, 2026-12-25: a deploy killed the helper with the second Dell in standby, the next
 # helper started from "nothing in standby", and the owner came back to that Dell dark.
 @pytest.mark.parametrize("stage", [EARLY, ALL])

@@ -35,7 +35,10 @@ OLD = line("20:00:00", 1, check.REMEMBERS + "none")
 STANDBY = line(
     "21:17:04", 1, "desk idle, ahead of Windows' timeout -> second desk monitor to standby"
 )
-NEW = line("21:20:44", 2, check.REMEMBERS + "the second")
+NEW = line("21:20:44", 2, check.REMEMBERS + "all but the primary")
+STANDBY_ALL = line("21:17:04", 1, check.STANDBY_ALL)
+NEW_ALL = line("21:20:44", 2, check.REMEMBERS + "all")
+WAKING = line("21:22:14", 2, check.WAKING)
 FOCUS = line("21:30:00", 2, "focus -> explorer[1] on desk")
 WOKEN = line("21:22:20", 2, check.WOKEN)
 
@@ -51,6 +54,41 @@ def test_the_fault_is_seen_and_a_wake_is_not_one():
     assert measured(OLD, STANDBY, NEW, lit("21:22:14"), WOKEN, FOCUS) == (1, 0)
     # the wake may be confirmed before Windows says the displays are lit
     assert measured(OLD, STANDBY, NEW, WOKEN, lit("21:22:21"), FOCUS) == (1, 0)
+
+
+def each(at: str, states: str) -> str:
+    return line(at, 2, check.EACH_AFTER_WAKE + states)
+
+
+def test_after_a_standby_of_every_monitor_each_has_to_answer():
+    before = (OLD, STANDBY_ALL, NEW_ALL, WAKING, WOKEN)
+    assert measured(*before, each("21:22:24", "DISPLAY5=1,DISPLAY2=1")) == (1, 0)
+    # "back on" is logged with one Dell silent, or still off: the owner's own symptom
+    assert measured(*before, each("21:22:34", "DISPLAY5=1,DISPLAY2=-1")) == (0, 1)
+    assert measured(*before, each("21:22:34", "DISPLAY5=4,DISPLAY2=1")) == (0, 1)
+    assert measured(*before, FOCUS) == (0, 1)  # never read back
+    assert measured(*before, each("21:22:24", "DISPLAY5=1")) == (0, 0)  # the other not listed
+
+
+def test_the_second_monitors_standby_that_became_every_ones():
+    later = line("21:21:00", 2, check.STANDBY_ALL)
+    before = (OLD, STANDBY, NEW, later, WAKING, WOKEN)
+    assert measured(*before, each("21:22:34", "DISPLAY5=1,DISPLAY2=-1")) == (0, 1)
+    assert measured(*before, each("21:22:24", "DISPLAY5=1,DISPLAY2=1")) == (1, 0)
+
+
+def test_a_desk_left_dark_while_the_tv_holds_the_displays_on():
+    # Windows lights nothing then: only the helper's own wake says somebody is back
+    assert measured(OLD, STANDBY_ALL, NEW_ALL, WAKING, FOCUS) == (0, 1)
+    assert measured(OLD, STANDBY, NEW, WAKING, FOCUS) == (0, 1)
+    assert measured(OLD, STANDBY, NEW, WAKING, WOKEN, FOCUS) == (1, 0)
+
+
+def test_a_helper_that_does_not_know_of_the_standby_is_the_fault_at_once():
+    forgot = line("21:20:44", 2, check.REMEMBERS + check.FORGOT)
+    assert measured(OLD, STANDBY_ALL, forgot, FOCUS) == (0, 1)
+    assert measured(OLD, STANDBY_ALL, forgot, lit("21:22:14"), FOCUS) == (0, 1)  # once
+    assert measured(OLD, forgot, lit("21:22:14"), FOCUS) == (0, 0)  # there was none
 
 
 def test_a_wake_still_under_way_is_not_yet_a_fault():
@@ -83,8 +121,17 @@ def test_it_counts_by_when_somebody_came_back():
 def test_the_messages_are_the_helpers_own():
     source = (REPO / "helper" / "TvShell.cs").read_text(encoding="utf-8")
     assert source.count(check.STANDBY + '"') == 2
-    for said in (check.REMEMBERS, check.WOKEN, check.WOKEN_FIRST, check.CLOSING):
+    for said in (
+        check.REMEMBERS,
+        check.STANDBY_ALL,
+        check.WAKING,
+        check.WOKEN,
+        check.WOKEN_FIRST,
+        check.CLOSING,
+    ):
         assert f'Cfg.Log("{said}"' in source, said
+    assert f'"all but the primary" : "{check.FORGOT}"' in source
+    assert '"desk monitors after the " + (wake ? "wake"' in source
     assert 'Cfg.Log("displays lit again -> ' in source
 
 

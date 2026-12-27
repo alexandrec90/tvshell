@@ -4,24 +4,28 @@
 # Every Home over Tubi, YouTube or Kodi (Prime Video and Live TV) counts, by what Steam's own log
 # said it opened and by which window Windows then says has focus. Which app a Chrome window is comes
 # from its title in any line of the trace, since a tile's window takes focus before its page has one.
+#
+# A menu shown over Kodi proves nothing of the request: it always worked there, 54 times on this
+# PC's trace while every Home over Tubi and YouTube was dead. So it is printed apart, as
+# home_showed_menu_in_kodi, and only Tubi and YouTube, which the helper handles alike, make the case.
 
 request = "The controller home button doesn't focus the steam overaly in tubi. I haven't tried with prime"
 symptom = "Home over Tubi showed nothing: Steam opened its menu in Big Picture, hidden behind the film (2026-12-25, 15:09:53 to 15:10:04)."
 asked = "2026-12-25"
 # The PC with the TV and the helper.
 on = "DESKTOP-ML5F3PJ"
-# Only the owner pressing Home over one of them brings this about.
+# Only the owner pressing Home over Tubi or YouTube brings this about.
 case = "home_showed_menu"
 
 run = [
   '"{python}" "{checkout}\checks\tv_pad.py" home "{home}\AppData\Local\TvShell" --since-file "{home}\TvShell\TvShell.exe"',
 ]
 
-# Steam's menu came up, with focus on it.
+# Steam's menu came up over Tubi or YouTube, with focus on it.
 [measure.home_showed_menu]
 min = 1
 
-# And it never failed to.
+# And it never failed to, over Kodi included.
 [measure.home_without_menu]
 max = 0
 
