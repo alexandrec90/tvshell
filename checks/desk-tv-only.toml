@@ -6,9 +6,11 @@
 # A pass needs the real thing: both Dells in standby while something on the TV held the displays
 # on, and back on when somebody returned, each Dell's own power state read by the helper after the
 # standby and after the wake. The helper's "to standby" line is no proof: one Dell is enough for
-# it, so one left lit passed (the checker, 2026-12-16). To make the case: leave Kodi
-# or YouTube playing on the TV with nothing playing and no game in front at the desk, and touch
-# no mouse, keyboard or controller for 11 minutes.
+# it, so one left lit passed (the checker, 2026-12-16). Nor is the displays being held on proof
+# that something played, so tv-watch.log has to show a title playing as the standby came (the
+# checker, 2026-12-27). To make the case: leave Tubi or Prime Video, the two that log records,
+# playing on the TV with nothing playing and no game in front at the desk, and touch no mouse,
+# keyboard or controller for 11 minutes.
 
 request = "When only the TV plays and nobody is at the desk, the desk monitors still go to standby, and they come back on when someone returns (promised by #136 and #141)."
 symptom = "The desk monitors stay lit while only the TV plays, long after the monitor timeout, or stay dark once somebody is back at the desk."
@@ -25,7 +27,8 @@ run = [
   '"{python}" "{checkout}\checks\desk_tv_only.py" report "{home}\TvShell\TvShell.exe" "{home}\AppData\Local\TvShell" --since 2026-12-25T22:00:00',
 ]
 
-# Both desk monitors read as in standby with the displays held on, and both as on after the wake.
+# Both desk monitors read as in standby while a title played on the TV, and both as on after the
+# wake.
 [measure.tv_only_standbys]
 min = 1
 

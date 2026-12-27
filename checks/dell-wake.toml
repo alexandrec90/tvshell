@@ -3,22 +3,39 @@
 # again on every half-hourly health run once it passes.
 #
 # The fault is on the monitor's glass: Windows and the Dell itself both reported a correct
-# 1920x1200 signal while it showed half of it, so nothing on the PC can read it. This counts
-# the two things that touched the sleeping Dell that night, from the helper's log and
-# monitor-idle-off.ps1's (alexandrec90/host-scripts, retired that day: the helper's DeskBlank
-# took its job, and its standby lines count the same), since the newer of the two was
-# installed. Only the owner, waking the desk after the screens have been off, sees whether
-# the picture came back whole.
+# 1920x1200 signal while it showed half of it, so nothing on the PC can read it. Only the owner,
+# using the desk after a night with the screens off, sees whether the picture came back whole,
+# and the tray's "A desk monitor woke with a wrong picture" records it when it did not. So a pass
+# needs such a night, the desk used after it, and no such mark. It also counts the two things
+# that touched the sleeping Dell that night, from the helper's log and monitor-idle-off.ps1's
+# (alexandrec90/host-scripts, retired that day: the helper's DeskBlank took its job, and its
+# standby lines count the same).
+#
+# To make the case: leave the PC awake with nothing playing for four hours or more, come back,
+# and use the desk for a quarter of an hour.
 
 request = "The second Dell monitor somehow inherited the plasma TV resolution after being turned off; make the changes so it stops (send the idle script's off before Windows switches the screens off and never after, and fix the TV's resolution without re-applying every display)."
 symptom = "After the monitors turned off overnight, the second Dell (on the Intel output) came back showing the left half of the desktop stretched across its 1920x1200 screen; Win+Ctrl+Shift+B did nothing, turning it off and on fixed it (2026-12-14, screens off 02:37 to 11:11)."
 asked = "2026-12-14"
 # The PC with the TV, the helper and the idle script.
 on = "DESKTOP-ML5F3PJ"
+# Only the owner, leaving the PC on for the night and coming back to the desk, brings this about.
+case = "nights_woken_whole"
 
+# The faults count from the install of what runs now, the nights from 2026-12-17: both fixes were
+# in, and the one mark before it, 2026-12-16 16:25, was a QA session trying the tray item (its
+# marks/20261216-162537/resolved.txt says so).
 run = [
-  '"{python}" "{checkout}\checks\desk_wake.py" report "{home}\AppData\Local\TvShell" "{home}\vs-code\host-scripts\logs\monitor-idle-off.log" --since-file "{home}\TvShell\TvShell.exe" --since-file "{home}\vs-code\host-scripts\windows\monitor-idle-off.ps1"',
+  '"{python}" "{checkout}\checks\desk_wake.py" report "{home}\AppData\Local\TvShell" "{home}\vs-code\host-scripts\logs\monitor-idle-off.log" --since-file "{home}\TvShell\TvShell.exe" --since-file "{home}\vs-code\host-scripts\windows\monitor-idle-off.ps1" --nights-since 2026-12-17T00:00:00',
 ]
+
+# The symptom itself: the owner never saw a desk monitor wake with a wrong picture.
+[measure.owner_marked_wrong_wakes]
+max = 0
+
+# And had the occasion to: the desk used after a night with the screens off, nothing marked.
+[measure.nights_woken_whole]
+min = 1
 
 # No DDC "off" reaching the Dell after Windows had already cut its signal.
 [measure.ddc_off_while_screens_off]
@@ -29,5 +46,4 @@ max = 0
 [measure.whole_layout_tv_fixes]
 max = 0
 
-# Printed so the checker can see whether the window held the case: screens_off_periods and
-# tv_fixes are not bounded, since only an idle night and a deploy's drill make them.
+# screens_off_periods and tv_fixes are printed for the reader, and not bounded.

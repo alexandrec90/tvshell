@@ -12,8 +12,8 @@ state every desk monitor reported for itself (`DeskBlank.After`):
 
 From the helper's log, since the first helper that also keeps the desk on for media:
 
-    tv_only_standbys = <times every desk monitor, two at least, read as in standby that way,
-                        and every one read as on after the wake>
+    tv_only_standbys = <times every desk monitor, two at least, read as in standby that way
+                        while a title played on the TV, and every one read as on after the wake>
     desk_standby_refused = <times the monitors would not go>
     desk_left_lit_by_standby = <standbys after which a desk monitor still read as on>
     desk_left_dark_by_wake = <wakes after which a desk monitor did not read as on, or was silent>
@@ -23,8 +23,15 @@ and from the desk as it is now, by `TvShell.exe desk-blank read` (read-only):
     desk_lit_under_tv_only = 1 when any desk monitor is lit long after it should have gone dark
     desk_dark_with_someone_back = 1 when any does not read as on though somebody is back at it
 
-Unbounded: desk_standby_unread, the standbys after which a monitor did not answer. Such a one
-proves nothing, so it is not counted as a standby.
+That something played is read from `tv-watch.log`, which the helper (`TvWatch`) writes once a
+minute while a title is open on Tubi or Prime Video: the line before the standby and the one after
+it, each within SAMPLED, both have to say it was playing. The displays being held on is no proof:
+on 2026-12-25 at 16:06:47 the TV showed only Steam, with a game being launched (the checker,
+2026-12-27). Live TV and YouTube write no such line, so a standby under them is not counted.
+
+Unbounded: desk_standbys_nothing_seen_playing, the standbys whole but for that; and
+desk_standby_unread, the standbys after which a monitor did not answer. Such a one proves nothing,
+so it is not counted as a standby.
 
     python desk_tv_only.py report <TvShell.exe> <helper log dir> [--since <ISO time>]
 
@@ -39,7 +46,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
@@ -47,6 +54,7 @@ HELPER = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) +\w+ +helper\[\d+
 READ = re.compile(r"power=-?\d+ timeout=(\d+) idle=(\d+) media=(\S+) .*\beach=(\S+)")
 EACH = re.compile(r"\w+=(-?\d+)(?:,|$)")
 FOCUS = re.compile(r"^focus -> (.+?)\[\d+\].* on (desk|tv|off-screen)$")
+WATCH = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) service=\w+ playing=([01]) ")
 STARTED = "helper started"
 # The messages below must match helper/TvShell.cs (tests/test_desk_tv_only_check.py reads it).
 ALL_STANDBY = "desk idle and the displays held on -> desk monitor to standby"
@@ -69,12 +77,16 @@ LATE = 300
 BACK_BEFORE, BACK_FOR = 60, 20
 # A monitor can miss one question, so a silent one is asked again before it counts as dark.
 ASKS, ASK_AGAIN = 3, 5.0
+SAMPLED = timedelta(seconds=90)  # tv-watch.log has a line a minute while a title is open
+
+Event = tuple[datetime, str]
 
 
 class State(NamedTuple):
     """What the helper's log says happened, and what holds now."""
 
-    standbys: int = 0  # of every desk monitor, each followed by the wake of every one
+    standbys: int = 0  # of every desk monitor under a playing TV, then the wake of every one
+    nothing_playing: int = 0  # the same, with nothing seen playing on the TV
     refused: int = 0
     left_lit: int = 0
     left_dark: int = 0
@@ -84,14 +96,32 @@ class State(NamedTuple):
     game_at_desk: bool = False
 
 
-def events(lines: Iterable[str], since: datetime) -> list[str]:
-    """Each tray-helper message at or after `since`, in the log's order. Pure."""
+def events(lines: Iterable[str], since: datetime) -> list[Event]:
+    """`(time, message)` of each tray-helper line at or after `since`, in the log's order. Pure."""
     found = []
     for line in lines:
         match = HELPER.match(line.rstrip("\n"))
-        if match and datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S.%f") >= since:
-            found.append(match.group(2))
+        if not match:
+            continue
+        when = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S.%f")
+        if when >= since:
+            found.append((when, match.group(2)))
     return found
+
+
+def samples(watch: Iterable[str]) -> list[tuple[datetime, bool]]:
+    """`(time, a title was playing)` of each line of tv-watch.log. Pure."""
+    found = map(WATCH.match, watch)
+    return [
+        (datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S"), m.group(2) == "1") for m in found if m
+    ]
+
+
+def was_playing(seen: list[tuple[datetime, bool]], at: datetime) -> bool:
+    """Whether a title played on the TV at `at`: by the last look before and the first after. Pure."""
+    before = [look for look in seen if at - SAMPLED <= look[0] <= at]
+    after = [look for look in seen if at < look[0] <= at + SAMPLED]
+    return bool(before and after) and max(before)[1] and min(after)[1]
 
 
 def powers(each: str) -> list[int]:
@@ -99,14 +129,17 @@ def powers(each: str) -> list[int]:
     return [int(value) for value in EACH.findall(each)]
 
 
-def switches(messages: Iterable[str]) -> State:
-    """The standbys and wakes in the helper's log, by what each monitor read. Pure. A standby the
-    helper ended by closing has no wake line, and is not counted as whole."""
-    standbys = refused = left_lit = left_dark = unread = 0
+def switches(found: Iterable[Event], seen: list[tuple[datetime, bool]]) -> State:
+    """The standbys and wakes in the helper's log, by what each monitor read, and by what `seen`
+    says played on the TV. Pure. A standby the helper ended by closing has no wake line, and is not
+    counted as whole."""
+    standbys = nothing_playing = refused = left_lit = left_dark = unread = 0
     asleep = 0  # how many monitors all read as in standby; 0 when not every one did
-    for message in messages:
+    playing = False  # on the TV, as the last standby was ordered
+    for when, message in found:
         if message.startswith(STARTED) or message == ALL_STANDBY:
             asleep = 0
+            playing = was_playing(seen, when)
         elif message == REFUSED:
             refused += 1
         elif message.startswith(AFTER_STANDBY):
@@ -118,16 +151,17 @@ def switches(messages: Iterable[str]) -> State:
             each = powers(message.removeprefix(AFTER_WAKE))
             woken = all(power == ON for power in each)
             left_dark += not woken
-            standbys += woken and 0 < asleep <= len(each)
+            whole = woken and 0 < asleep <= len(each)
+            standbys += whole and playing
+            nothing_playing += whole and not playing
             asleep = 0
-    return State(standbys, refused, left_lit, left_dark, unread)
+    return State(standbys, nothing_playing, refused, left_lit, left_dark, unread)
 
 
-def replay(messages: Iterable[str]) -> State:
+def replay(found: list[Event], seen: list[tuple[datetime, bool]]) -> State:
     """The helper's log, read through: `switches`, and what holds at its end. Pure."""
-    messages = list(messages)
     screens_on, holding, game, at_desk = True, False, "", ""
-    for message in messages:
+    for _, message in found:
         focus = FOCUS.match(message)
         if message.startswith(STARTED):
             screens_on, holding, at_desk = True, False, ""
@@ -139,7 +173,7 @@ def replay(messages: Iterable[str]) -> State:
             holding = message == HOLDING
         elif focus:
             at_desk = focus.group(1).lower() if focus.group(2) == "desk" else ""
-    return switches(messages)._replace(
+    return switches(found, seen)._replace(
         screens_on=screens_on, holding=holding, game_at_desk=bool(game) and at_desk == game
     )
 
@@ -155,14 +189,16 @@ def seconds_lit(lines: Iterable[str], now: datetime) -> float:
     return float("inf")
 
 
-def measure(read: str, lines: list[str], since: datetime, now: datetime) -> dict[str, int]:
-    """The readings, by name, from `desk-blank read` and the helper's log. Pure; raises
-    ValueError when the helper printed something else, which is never a pass."""
+def measure(
+    read: str, lines: list[str], since: datetime, now: datetime, watch: Iterable[str]
+) -> dict[str, int]:
+    """The readings, by name, from `desk-blank read`, the helper's log and tv-watch.log. Pure;
+    raises ValueError when the helper printed something else, which is never a pass."""
     live = READ.search(read)
     if not live:
         raise ValueError(f"not a desk-blank read line: {read!r}")
     timeout, idle, each = int(live.group(1)), int(live.group(2)), powers(live.group(4))
-    state = replay(events(lines, since))
+    state = replay(events(lines, since), samples(watch))
     at_desk = live.group(3) != "-" or state.holding or state.game_at_desk
     held_on = timeout > 0 and state.screens_on
     return {
@@ -182,6 +218,7 @@ def measure(read: str, lines: list[str], since: datetime, now: datetime) -> dict
             and BACK_FOR <= idle <= timeout - BACK_BEFORE
         ),
         "desk_standby_unread": state.unread,
+        "desk_standbys_nothing_seen_playing": state.nothing_playing,
     }
 
 
@@ -212,7 +249,8 @@ def _read(path: Path) -> list[str]:
 def report(exe: Path, log_dir: Path, since: datetime) -> int:
     read = ask_until_answered(exe)
     lines = _read(log_dir / "tvshell.old.log") + _read(log_dir / "tvshell.log")
-    for name, value in measure(read, lines, since, datetime.now()).items():
+    watch = _read(log_dir / "tv-watch.log")
+    for name, value in measure(read, lines, since, datetime.now(), watch).items():
         print(f"{name} = {value}")
     print(f"# now: {read}")
     return 0
