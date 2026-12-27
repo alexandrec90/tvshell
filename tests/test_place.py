@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import subprocess
 
-COVERS = ("N.Place", "N.PlaceBusyCli", "mode:place-busy")
+COVERS = ("N.Place", "N.PlaceBusyCli", "N.PlaceBusy", "mode:place-busy")
 
 PASSED, WAITED, NEVER_LANDED, SENT_AGAIN = 0, 1, 2, 3
 
