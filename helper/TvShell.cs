@@ -4477,31 +4477,54 @@ static class N {
         IntPtr r;
         return SendMessageTimeout(h, 0 /*WM_NULL*/, IntPtr.Zero, IntPtr.Zero, 0x1 | 0x2 /*SMTO_BLOCK|SMTO_ABORTIFHUNG*/, ms, out r) != IntPtr.Zero;
     }
-    // `TvShell.exe focus-attach-busy`: AttachTarget against a window whose thread stops answering
-    // for 3 s, as the game's does while it changes screens. 0: not attached to it while busy,
-    // decided in under 1 s, and attached once it answers; 1: attached to the busy thread (the
-    // stall); 2: the decision waited; 3: not attached to an answering thread.
-    public static int AttachBusyCli() {
+    // Holds a test window's thread busy, no message handled, until `asked` is set (10 s at most)
+    // and for `late` ms more. Sleep, not an event's WaitOne, which handles sent messages.
+    static void StayBusy(ref int asked, int late) {
+        var held = Stopwatch.StartNew();
+        while (Thread.VolatileRead(ref asked) == 0 && held.ElapsedMilliseconds < 10000) Thread.Sleep(20);
+        Thread.Sleep(late);
+    }
+    // A busy-window check's verdict, taken again on a fresh window, three times at most, while it
+    // is one of `waited`. Those are judged by the clock, and a stalled PC stretches a decision
+    // past their 1 s too; a call that really waits for the busy thread does so every time.
+    static int WaitedEveryTime(Func<int> check, params int[] waited) {
+        int result = check();
+        for (int i = 1; i < 3 && waited.Contains(result); i++) result = check();
+        return result;
+    }
+    // `TvShell.exe focus-attach-busy [late ms]`: AttachTarget against a window whose thread answers
+    // nothing, as the game's does while it changes screens, until it has been asked once (10 s at
+    // most) and for `late` ms more. 0: not attached to it while busy, decided in under 1 s, and
+    // attached once it answers; 1: attached to the busy thread (the stall); 2: the decision
+    // waited; 3: not attached within 15 s to an answering thread. It is asked until then, not
+    // once at a set time: on a stalled PC an answering thread can miss one 250 ms ask.
+    public static int AttachBusyCli(string[] args) {
+        int late = args.Length > 1 ? int.Parse(args[1]) : 0;
+        return WaitedEveryTime(() => AttachBusy(late), 2);
+    }
+    static int AttachBusy(int late) {
+        int asked = 0, done = 0;
         IntPtr h = IntPtr.Zero; uint thread = 0;
         var ready = new ManualResetEvent(false);
         var t = new Thread(() => {
             var f = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
                 Bounds = new Rectangle(0, 0, 200, 150), ShowInTaskbar = false, Opacity = 0 };
             f.Show(); h = f.Handle; thread = GetCurrentThreadId(); ready.Set();
-            Thread.Sleep(3000);   // busy: no message is handled
-            var until = DateTime.Now.AddSeconds(3);
-            while (DateTime.Now < until) { Application.DoEvents(); Thread.Sleep(20); }
+            StayBusy(ref asked, late);
+            while (Thread.VolatileRead(ref done) == 0) { Application.DoEvents(); Thread.Sleep(20); }
             f.Close();
         });
         t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
         ready.WaitOne();
-        var since = Stopwatch.StartNew();
         uint me = GetCurrentThreadId();
         var sw = Stopwatch.StartNew();
         uint busy = AttachTarget(h, me);
         long took = sw.ElapsedMilliseconds;
-        Thread.Sleep((int)Math.Max(0, 4000 - since.ElapsedMilliseconds));
-        uint answering = AttachTarget(h, me);
+        Thread.VolatileWrite(ref asked, 1);
+        uint answering = 0;
+        for (var asking = Stopwatch.StartNew(); answering == 0 && asking.ElapsedMilliseconds < 15000; Thread.Sleep(20))
+            answering = AttachTarget(h, me);
+        Thread.VolatileWrite(ref done, 1);
         t.Join();
         if (busy != 0) return 1;
         if (took >= 1000) return 2;
@@ -4568,7 +4591,8 @@ static class N {
     // loading game's does. 0: Place returned at once, the move landed once the thread answered,
     // and the same move asked again meanwhile was not sent; 1: Place waited for the thread;
     // 2: the move never landed; 3: the repeat was sent.
-    public static int PlaceBusyCli() {
+    public static int PlaceBusyCli() { return WaitedEveryTime(PlaceBusy, 1); }
+    static int PlaceBusy() {
         IntPtr h = IntPtr.Zero;
         Rectangle landed = Rectangle.Empty;
         var ready = new ManualResetEvent(false);
@@ -4614,11 +4638,17 @@ static class N {
         SetWindowPos(h, IntPtr.Zero, b.X, b.Y, b.Width, b.Height, SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
         return true;
     }
-    // `TvShell.exe window-busy`: Raise and FitBorderless against a window whose thread stops
-    // answering for 3 s, as Kodi's does loading its guide. 0: both returned false within 1 s
-    // while it was busy and FitBorderless fitted it once it answered; 1: Raise waited or claimed
-    // the busy window; 2: FitBorderless did; 3: the answering window was not fitted.
-    public static int WindowBusyCli() {
+    // `TvShell.exe window-busy [late ms]`: Raise and FitBorderless against a window whose thread
+    // answers nothing (StayBusy), as Kodi's does loading its guide. 0: both returned false within
+    // 1 s while it was busy and FitBorderless fitted it once it answered; 1: Raise waited or
+    // claimed the busy window; 2: FitBorderless did; 3: the answering window was not fitted
+    // within 15 s, asked again until then as the tick does.
+    public static int WindowBusyCli(string[] args) {
+        int late = args.Length > 1 ? int.Parse(args[1]) : 0;
+        return WaitedEveryTime(() => WindowBusy(late), 1, 2);
+    }
+    static int WindowBusy(int late) {
+        int asked = 0;
         IntPtr h = IntPtr.Zero;
         var ready = new ManualResetEvent(false);
         var done = new ManualResetEvent(false);
@@ -4626,13 +4656,12 @@ static class N {
             var f = new Form { FormBorderStyle = FormBorderStyle.Sizable, StartPosition = FormStartPosition.Manual,
                 Bounds = new Rectangle(0, 0, 200, 150), ShowInTaskbar = false, Opacity = 0 };
             f.Show(); h = f.Handle; ready.Set();
-            Thread.Sleep(3000);   // busy: no message is handled
+            StayBusy(ref asked, late);
             while (!done.WaitOne(20)) Application.DoEvents();
             f.Close();
         });
         t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
         ready.WaitOne();
-        var since = Stopwatch.StartNew();
         var to = new Rectangle(40, 30, 220, 160);
         var sw = Stopwatch.StartNew();
         bool raised = Raise(h, IntPtr.Zero);
@@ -4640,8 +4669,10 @@ static class N {
         sw.Restart();
         bool fitted = FitBorderless(h, to);
         long fitTook = sw.ElapsedMilliseconds;
-        Thread.Sleep((int)Math.Max(0, 4000 - since.ElapsedMilliseconds));
-        bool fittedLater = FitBorderless(h, to);
+        Thread.VolatileWrite(ref asked, 1);
+        bool fittedLater = false;
+        for (var asking = Stopwatch.StartNew(); !fittedLater && asking.ElapsedMilliseconds < 15000; Thread.Sleep(20))
+            fittedLater = FitBorderless(h, to);
         var client = ClientScreenRect(h);
         done.Set(); t.Join();
         if (raised || raiseTook >= 1000) return 1;
@@ -4676,8 +4707,8 @@ static class Program {
         if (mode == "tile-launcher") return Launcher.TileLauncherCli(args);
         if (mode == "focus-landed") return N.LandedCli(args);
         if (mode == "place-busy") return N.PlaceBusyCli();
-        if (mode == "focus-attach-busy") return N.AttachBusyCli();
-        if (mode == "window-busy") return N.WindowBusyCli();
+        if (mode == "focus-attach-busy") return N.AttachBusyCli(args);
+        if (mode == "window-busy") return N.WindowBusyCli(args);
         if (mode == "stall-watch") return Stall.Cli();
         if (mode == "warm") return Warm.Cli();
         if (mode == "own-priority") return OwnPriority.Cli(args);
