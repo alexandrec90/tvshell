@@ -49,6 +49,10 @@ def homes(*steps: tuple[float, str]) -> tuple[int, int, int]:
     return found["home_showed_menu"], found["home_without_menu"], found["film_not_back"]
 
 
+def in_kodi(*steps: tuple[float, str]) -> int:
+    return tv_pad.homes(trace(*steps, (600, END)), START)["home_showed_menu_in_kodi"]
+
+
 @pytest.mark.parametrize("app", [TUBI, YOUTUBE])
 def test_the_owners_dead_home(app):
     # 2026-12-25 15:09:53 over Tubi: pressed again and again, and nothing came up.
@@ -101,7 +105,7 @@ def test_the_app_had_focus_as_the_helper_started():
     # A deploy with Tubi open: no focus change to report, so only the `tv` line says so.
     assert homes((0, named("ott-vizio.tubitv.com")), *home(7), (9, DEAD)) == (0, 1, 0)
     kodi = tv("kodi[2] 0x2 on tv")
-    assert homes((0, kodi), *home(1), (1.5, IN_KODI)) == (1, 0, 0)
+    assert in_kodi((0, kodi), *home(1), (1.5, IN_KODI)) == 1
 
 
 def test_a_launch_before_the_install_is_remembered():
@@ -140,7 +144,9 @@ def test_the_desk_used_meanwhile_is_no_use():
 
 def test_kodi_opening_then_closing_its_menu():
     steps = [*home(1), (1.5, IN_KODI), *home(10), (12.1, DEAD), *home(20), (20.5, IN_KODI)]
-    assert homes((0, KODI), *steps) == (2, 0, 0)
+    assert in_kodi((0, KODI), *steps) == 2
+    # and is no proof of Home over Tubi: one such press used to pass the check
+    assert homes((0, KODI), *steps) == (0, 0, 0)
 
 
 def test_kodi_with_no_menu_twice_running_is_the_fault():
@@ -230,7 +236,9 @@ def test_the_check_bounds_what_the_script_prints(name, what, tmp_path, capsys):
     more = ["--kodi", str(tmp_path), str(tmp_path), "--steam", str(tmp_path)]
     assert tv_pad.main([what, str(tmp_path), *(more if what == "volume" else [])]) == 0
     printed = {line.split(" = ")[0] for line in capsys.readouterr().out.splitlines()}
-    assert set(check["measure"]) == printed
+    # Kodi's menus are for the reader: they never made the case, nor may they
+    assert printed - set(check["measure"]) <= {"home_showed_menu_in_kodi"}
+    assert set(check["measure"]) <= printed
     assert "min" in check["measure"][check["case"]]
 
 

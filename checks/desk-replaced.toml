@@ -19,10 +19,12 @@ run = [
   '"{python}" "{checkout}\checks\desk_replaced.py" report "{home}\AppData\Local\TvShell"',
 ]
 
-# Somebody came back after the helper was replaced in standby, and the monitors read back as on.
+# Somebody came back after the helper was replaced in standby, and every monitor that was in
+# standby answered that it is on: one left silent is one left dark.
 [measure.woken_after_replacement]
 min = 1
 
-# Somebody came back after the helper was replaced in standby, and no wake was confirmed.
+# Somebody came back, with Windows lighting the displays or the TV holding them on, and not every
+# monitor answered so; or the new helper started without knowing of the standby.
 [measure.left_dark_after_replacement]
 max = 0

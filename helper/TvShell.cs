@@ -2528,7 +2528,9 @@ static class DeskBlank {
     // put in standby, and counts only once that reads back as on: right after Windows wakes its
     // displays the DDC bus can refuse a command, so an unconfirmed wake keeps the stage and is
     // retried on the next tick.
+    static volatile bool wakeSaid = false;   // the wake under way is in the log; Step runs on Begin's worker
     public static int Step(Act act, int stage, Func<bool, int, int> power) {
+        if (act != Act.On) wakeSaid = false;
         if (act == Act.OffEarly) {
             if (power(true, PowerStandby) == 1) { Cfg.Log("desk idle, ahead of Windows' timeout -> second desk monitor to standby"); return StageEarly; }
             if (!ddcWarned) { ddcWarned = true; Cfg.Warn("desk monitor refused DDC/CI standby: it stays on"); }
@@ -2541,8 +2543,12 @@ static class DeskBlank {
         }
         if (act == Act.On) {
             bool early = stage == StageEarly;
+            // Once a wake, not once a retry. checks/desk_replaced.py reads it: with the displays
+            // held on, nothing else in the log says that somebody came back to a dark monitor.
+            if (!wakeSaid) { wakeSaid = true; Cfg.Log("input or media at the desk -> waking the desk monitors in standby"); }
             power(early, PowerOn);
             if (power(early, -1) != PowerOn) return stage;
+            wakeSaid = false;
             Cfg.Log("input or media at the desk -> desk monitor back on");
             return StageNone;
         }
@@ -2617,6 +2623,8 @@ static class DeskBlank {
     // `TvShell.exe desk-blank step <act> <stage> <reply>...`: Step against scripted DDC replies,
     //     one per call, the last repeating; prints `early=` with each call's first argument (0/1)
     //     and exits with the stage the desk is left in.
+    // `TvShell.exe desk-blank wakes <read>...`: one Step after another, each waking every desk
+    //     monitor and reading back <read>; exits with the stage the last left. The log has the lines.
     // `TvShell.exe desk-blank begin <act> <stage> <delay ms> <reply>...`: Begin with each DDC
     //     reply taking <delay ms>; prints `started= returned_ms= second=` (a second Begin at once),
     //     then `third=` (one after the first is done); exits as step does, 253 if it never finished.
@@ -2670,6 +2678,12 @@ static class DeskBlank {
             int next = 0; var early = new List<string>();
             int left = Step((Act)act, stage, (e, v) => { early.Add(e ? "1" : "0"); return replies[Math.Min(next++, replies.Length - 1)]; });
             Console.WriteLine("early=" + string.Join(",", early));
+            return left;
+        }
+        if (args.Length >= 3 && args[1] == "wakes") {
+            int[] reads; int left = StageAll;
+            try { reads = args.Skip(2).Select(int.Parse).ToArray(); } catch (Exception) { return 254; }
+            foreach (int read in reads) left = Step(Act.On, StageAll, (e, v) => v < 0 ? read : 1);
             return left;
         }
         if (args.Length >= 6 && args[1] == "begin") {

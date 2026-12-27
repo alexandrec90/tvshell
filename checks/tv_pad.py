@@ -6,8 +6,9 @@ reports it (`focus`), what has focus and the title of every window over the TV (
 own log said after Home (`home`), and Windows' volume read back before and after each use of the
 stick (`volume`). They print, for devkit's `acceptance.py`:
 
-    home_showed_menu = <Homes over Tubi, YouTube or Kodi after which Steam's menu was up>
-    home_without_menu = <Homes over one of them after which it was not>
+    home_showed_menu = <Homes over Tubi or YouTube after which Steam's menu was up>
+    home_showed_menu_in_kodi = <the same over Kodi, where it worked before the owner asked>
+    home_without_menu = <Homes over any of the three after which it was not>
     film_not_back = <times the menu closed and the TV app did not get the TV back>
 
     volume_uses = <uses of Screenshot and the right stick that moved Windows' volume>
@@ -122,7 +123,10 @@ class Homes:
     """The uses of Home over a TV app, and what each brought up."""
 
     def __init__(self) -> None:
-        self.found = {"home_showed_menu": 0, "home_without_menu": 0, "film_not_back": 0}
+        self.found = dict.fromkeys(
+            ("home_showed_menu", "home_showed_menu_in_kodi", "home_without_menu", "film_not_back"),
+            0,
+        )
         self.windows = Windows()
         self.held = "-"
         self.over: str | None = None
@@ -136,9 +140,10 @@ class Homes:
             return
         fault = not shown and (self.over == CHROME or self.dead_in_kodi)
         self.dead_in_kodi = self.over == KODI and not shown
+        showed = "home_showed_menu_in_kodi" if self.over == KODI else "home_showed_menu"
         self.over = None
         if shown:
-            self.found["home_showed_menu"] += 1
+            self.found[showed] += 1
         elif fault:
             self.found["home_without_menu"] += 1
 
