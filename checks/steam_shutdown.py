@@ -32,7 +32,7 @@ Prints, for `acceptance.py`:
     delayed_by = <every program Windows named, for the reader; not a number to bound>
 
     python steam_shutdown.py report <Steam logs dir> --helper-logs <dir> --ledger <file>
-        --since <local ISO time>
+        --since <local ISO time> --helper <the installed TvShell.exe>
 
 Standard library only; the event logs are read through PowerShell's Get-WinEvent, which needs
 no elevation for these.
@@ -229,6 +229,12 @@ def count(entries: list[dict], since: datetime, now: datetime) -> dict[str, int 
     }
 
 
+def counted_from(since: datetime, helper: Path) -> datetime:
+    """The later of `since` and the installed helper's build: a deploy writes that file only
+    when the helper changed, and a shutdown under the one before says nothing of this one."""
+    return max(since, datetime.fromtimestamp(helper.stat().st_mtime))
+
+
 def read_events() -> list[dict]:
     cmd = ["powershell", "-NoProfile", "-Command", QUERY]
     done = subprocess.run(cmd, capture_output=True, text=True, errors="replace", check=True)
@@ -287,8 +293,10 @@ def main(argv: list[str]) -> int:
     rep.add_argument("--helper-logs", type=Path, required=True)
     rep.add_argument("--ledger", type=Path, required=True)
     rep.add_argument("--since", type=datetime.fromisoformat, required=True)
+    rep.add_argument("--helper", type=Path, required=True)
     args = parser.parse_args(argv)
-    return report(args.logs, args.helper_logs, args.ledger, args.since, read_events())
+    since = counted_from(args.since, args.helper)
+    return report(args.logs, args.helper_logs, args.ledger, since, read_events())
 
 
 if __name__ == "__main__":

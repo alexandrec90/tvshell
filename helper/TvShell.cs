@@ -212,6 +212,10 @@ static class SessionEnd {
     static int maxWaitMs = 20000;
     // A Steam that has not taken the command by now is not going to.
     static int maxTakeMs = 3000;
+    // Programs that never answer Windows at a shutdown and hold nothing to save, ended rather
+    // than waited for. Edge Game Assist is a Game Bar panel Windows starts by itself: with no
+    // window on screen it held the 2026-12-26 shutdown up for 10 s.
+    static string[] never = { "EdgeGameAssist" };
 
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessShutdownParameters(uint level, uint flags);
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessShutdownParameters(out uint level, out uint flags);
@@ -250,6 +254,7 @@ static class SessionEnd {
                 break;
             case Act.CloseSteam:
                 Ending = true;
+                EndOthers();
                 CloseSteam();
                 ShutdownBlockReasonDestroy(window);
                 break;
@@ -259,6 +264,17 @@ static class SessionEnd {
                 Cfg.Log("the shutdown was called off");
                 break;
         }
+    }
+
+    static void EndOthers() {
+        foreach (var name in never)
+            foreach (var p in Process.GetProcessesByName(name))
+                using (p) {
+                    try {
+                        p.Kill();
+                        Cfg.Log("Windows is ending the session -> ended " + name + (p.WaitForExit(1000) ? "" : ", not gone after 1 s"));
+                    } catch (Exception ex) { Cfg.Warn(name + " could not be ended, left to Windows: " + ex.Message); }
+                }
     }
 
     // Never an ERROR: a Steam that will not close is no defect of the helper's, and the
@@ -323,7 +339,8 @@ static class SessionEnd {
     // in order (query, end, cancel, closeapp-query, closeapp-end) with a stand-in for Steam that
     // closes when told, takes the command and stays, never takes it, or is not running. Prints
     // the shutdown level, then per event `<event>:<reply>:<ending>:<steam up>`, then the command
-    // Steam took and what is left of it. Exits 254 on bad arguments.
+    // Steam took and what is left of it, then whether a process standing in for one of `never`
+    // is still up. Exits 254 on bad arguments.
     public static int Cli(string[] args) {
         var kinds = new[] { "closes", "stuck", "deaf", "absent" };
         if (args.Length < 3 || !kinds.Contains(args[1])) return 254;
@@ -334,7 +351,12 @@ static class SessionEnd {
         GoFirst();
         uint level, flags; GetProcessShutdownParameters(out level, out flags);
         var said = new List<string> { "level:0x" + level.ToString("X") };
+        never = new[] { "TvShellTest-" + id };
+        var otherExe = Path.Combine(Path.GetTempPath(), never[0] + ".exe");
+        Process other = null;
         try {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "ping.exe"), otherExe);
+            other = Process.Start(new ProcessStartInfo(otherExe, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
             foreach (var v in views) using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, v)) b.CreateSubKey(key).Dispose();
             using (var steam = new EventWaitHandle(false, EventResetMode.AutoReset, wake)) {
                 if (args[1] == "closes" || args[1] == "stuck")
@@ -357,8 +379,13 @@ static class SessionEnd {
                 }
                 said.Add("took:" + (took.EndsWith("\" -shutdown", StringComparison.Ordinal) ? "shutdown" : took));
                 said.Add("left:" + (Waiting() ? "yes" : "no"));
+                said.Add("other:" + (other.HasExited ? "gone" : "up"));
             }
-        } finally { using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, views[0])) b.DeleteSubKeyTree(key, false); }
+        } finally {
+            using (var b = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, views[0])) b.DeleteSubKeyTree(key, false);
+            if (other != null) { if (!other.HasExited) other.Kill(); other.WaitForExit(); other.Dispose(); }
+            File.Delete(otherExe);
+        }
         Console.WriteLine(string.Join(" ", said));
         return 0;
     }

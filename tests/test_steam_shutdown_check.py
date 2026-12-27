@@ -6,6 +6,7 @@ mistake a shutdown without Steam for a pass.
 
 import importlib.util
 import json
+import os
 import sys
 import tomllib
 from datetime import datetime
@@ -223,6 +224,16 @@ def test_a_shutdown_under_way_is_not_judged_yet():
 def test_two_starts_logged_for_one_shutdown_are_one():
     twice = event("00:20:42", "User32", 1074, "again")
     assert counted(START, twice, END, steam=UP_LOG + EXIT_LOG, helper=CLOSED) == CLEAN
+
+
+def test_the_count_starts_at_the_helper_installed_last(tmp_path):
+    helper = tmp_path / "TvShell.exe"
+    helper.touch()
+    built = datetime(2026, 12, 28, 9)
+    os.utime(helper, (built.timestamp(), built.timestamp()))
+    assert steam_shutdown.counted_from(datetime(2026, 12, 25, 15), helper) == built
+    later = datetime(2026, 12, 29)
+    assert steam_shutdown.counted_from(later, helper) == later
 
 
 def test_a_shutdown_before_since_does_not_count():

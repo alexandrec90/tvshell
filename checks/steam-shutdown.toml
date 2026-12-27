@@ -27,10 +27,12 @@ case = "shutdowns_with_steam"
 # Counted from the moment the last fix was installed. Steam's own went in on 2026-12-22. The
 # shutdown of 2026-12-25 00:58 then stopped on syncthing.exe, which data-lake's
 # `scripts/archive-sync.py` runs; the one that ends it in time was installed on this PC at
-# the moment below. The ledger keeps every shutdown for good, so an earlier start would keep
-# this red over one that fix has since answered.
+# the moment below. The shutdown of 2026-12-26 02:51 stopped on EdgeGameAssist.exe, which the
+# helper itself ends now, so the count starts at the installed helper's own build when that is
+# later. The ledger keeps every shutdown for good, so an earlier start would keep this red
+# over one a fix has since answered.
 run = [
-  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --helper-logs "{home}\AppData\Local\TvShell" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-25T15:14:30',
+  '"{python}" "{checkout}\checks\steam_shutdown.py" report "C:\Program Files (x86)\Steam\logs" --helper-logs "{home}\AppData\Local\TvShell" --ledger "{home}\AppData\Local\TvShell\shutdown-events.json" --since 2026-12-25T15:14:30 --helper "{home}\TvShell\TvShell.exe"',
 ]
 
 [measure.shutdowns_with_steam]

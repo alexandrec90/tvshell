@@ -21,6 +21,7 @@ COVERS = (
     "SessionEnd.Ask",
     "SessionEnd.Cli",
     "SessionEnd.CloseSteam",
+    "SessionEnd.EndOthers",
     "SessionEnd.GoFirst",
     "SessionEnd.On",
     "SessionEnd.Plan",
@@ -44,6 +45,10 @@ def said(exe, *args: str) -> list[str]:
     return done.stdout.split()
 
 
+# The last word is a real process standing in for a program that never closes by itself
+# (``SessionEnd.never``), as the 2026-12-26 shutdown stood 10 s on EdgeGameAssist.exe.
+
+
 def test_steam_is_gone_before_windows_gets_its_answer(exe):
     assert said(exe, "closes", "query", "end") == [
         "level:0x3FF",  # ahead of Steam, which has every program's default of 0x280
@@ -51,34 +56,47 @@ def test_steam_is_gone_before_windows_gets_its_answer(exe):
         "end:0:ending:gone",
         "took:shutdown",
         "left:no",
+        "other:gone",
     ]
 
 
-def test_a_shutdown_called_off_leaves_steam_running(exe):
+def test_a_shutdown_called_off_leaves_every_program_running(exe):
     assert said(exe, "closes", "query", "cancel")[1:] == [
         "query:1:ending:up",
         "cancel:0:running:up",
         "took:",
         "left:no",
+        "other:up",
     ]
 
 
 @pytest.mark.parametrize(("steam", "took"), [("stuck", "took:shutdown"), ("deaf", "took:")])
 def test_a_steam_that_does_not_close_is_given_up_on(exe, steam, took):
     # Nothing left for the next Steam to read: it would close as it started.
-    assert said(exe, steam, "query", "end")[2:] == ["end:0:ending:up", took, "left:no"]
+    assert said(exe, steam, "query", "end")[2:] == [
+        "end:0:ending:up",
+        took,
+        "left:no",
+        "other:gone",
+    ]
 
 
-def test_without_steam_nothing_is_asked(exe):
-    assert said(exe, "absent", "query", "end")[2:] == ["end:0:ending:gone", "took:", "left:no"]
+def test_without_steam_the_program_that_never_closes_is_still_ended(exe):
+    assert said(exe, "absent", "query", "end")[2:] == [
+        "end:0:ending:gone",
+        "took:",
+        "left:no",
+        "other:gone",
+    ]
 
 
-def test_an_installer_closing_programs_leaves_steam_alone(exe):
+def test_an_installer_closing_programs_leaves_them_all_alone(exe):
     assert said(exe, "closes", "closeapp-query", "closeapp-end")[1:] == [
         "closeapp-query:1:running:up",
         "closeapp-end:0:running:up",
         "took:",
         "left:no",
+        "other:up",
     ]
 
 
