@@ -10,6 +10,7 @@ that overlay serves. Tested through ``steam-overlay-shown <file>``,
 
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -319,6 +320,28 @@ def test_follow_goes_to_the_game_whose_steam_ui_is_left_open(exe, tmp_path):
         )
     finally:
         overlay.kill()
+
+
+@pytest.mark.parametrize(
+    ("after", "want"),
+    [
+        ("", "could not focus Big Picture"),
+        # Steam can write its menu as shown before Big Picture is uncovered: still behind the app.
+        (BIG_PICTURE_MENU, "could not focus Big Picture"),
+        # An overlay's menu closing is Steam's answer, and Big Picture has nothing to show.
+        (MENU_IN_GAME_HIDDEN, "left: Steam showed no overlay within 2 s (a menu closing)"),
+    ],
+)
+def test_follow_over_an_app_steam_does_not_draw_in(exe, tmp_path, after, want):
+    log = tmp_path / "webhelper.txt"
+    before = game_overlay_created(27936)
+    log.write_text(before + after, encoding="utf-8")
+    start = str(len(before.encode("utf-8")))
+    # The app: the desktop, which no overlay draws over. Big Picture: no window at all, so the
+    # helper says it could not focus it, and nothing moves on the PC the test runs on.
+    app = str(ctypes.windll.user32.GetDesktopWindow())
+    args = (str(log), start, *TV, "0", "0", app, "1")
+    assert run(exe, "steam-menu-follow", *args) == (0, want)
 
 
 def test_follow_leaves_a_game_whose_steam_ui_is_closed(exe, tmp_path):

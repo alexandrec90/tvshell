@@ -14,6 +14,7 @@ import pytest
 
 COVERS = (
     "BigPictureMenu.State",
+    "SteamMenu.ThisRun",
     "BigPictureMenu.Plan",
     "BigPictureMenu.Pad",
     "BigPictureMenu.Read",
@@ -69,6 +70,47 @@ def test_state(exe, tmp_path, since, want):
     text.write_text(since, encoding="utf-8")
     whole.write_text(BP_CREATED + GAME_CREATED + since, encoding="utf-8")
     assert run(exe, "state", str(text), str(whole)) == (0, [want])
+
+
+# 2026-12-27: Steam numbers its popups afresh each time it starts and keeps one log across starts,
+# so Big Picture's popup 24 that day had been a game overlay's on 2026-12-11 and on 2026-12-16.
+STARTED = "[2026-12-{}] Startup - webhelper launched pid: 21832 commandline: steamwebhelper.exe\n"
+OLD_OVERLAY = (
+    "[2026-12-16 11:49:21] SP Shared JS Context-'SharedJSCo': CreatingPopup "
+    "name:gamepadoverlay_uid12564 browser:1507339 parent:0 pid:12564 type:0 flags:4354: \n"
+    "[2026-12-16 11:49:21] SP Shared JS Context-'SharedJSCo': CreatingViewPopup 7 "
+    "name:MainMenu_uid24 browser:1507339 popup:1572874 type:0: url:about:blank?parentpopup=24\n"
+)
+NEW_BP = (
+    "[2026-12-27 16:07:02] SP Shared JS Context-'SharedJSCo': CreatingViewPopup 7 "
+    "name:MainMenu_uid24 browser:65536 popup:1572880 type:6: url:about:blank?parentpopup=24\n"
+    "[2026-12-27 16:07:02] MainMenu_uid24: WasHidden 1: (0, 0) 1x1\n"
+)
+NEW_SHOWN = "[2026-12-27 17:13:55] MainMenu_uid24-'MainMenu_u': WasHidden 0: (0, 0) 236x769\n"
+
+
+def test_a_popup_number_from_an_earlier_steam_names_nothing(exe, tmp_path):
+    # Regression (2026-12-27 17:13:55): Home over Tubi showed the menu, the helper took it for that
+    # old overlay's, pressed Ctrl+1 over it and never gave the TV back to the film.
+    text, whole = tmp_path / "since.txt", tmp_path / "whole.txt"
+    text.write_text(NEW_SHOWN, encoding="utf-8")
+    log = STARTED.format("16 11:43:57") + OLD_OVERLAY + STARTED.format("27 12:24:04") + NEW_BP
+    whole.write_text(log + NEW_SHOWN, encoding="utf-8")
+    assert run(exe, "state", str(text), str(whole)) == (0, [SHOWN])
+
+
+@pytest.mark.parametrize(
+    ("after", "want", "why"),
+    [
+        (STARTED.format("27 12:24:04"), UNKNOWN, "a new Steam has no menu yet"),
+        (NEW_BP, CLOSED, "a new Big Picture's menu is made hidden"),
+    ],
+)
+def test_a_menu_left_open_in_a_big_picture_gone_since_is_not_open(exe, tmp_path, after, want, why):
+    whole = tmp_path / "whole.txt"
+    log = STARTED.format("25 14:12:07") + BP_CREATED + BP_SHOWN + after
+    whole.write_text(log, encoding="utf-8")
+    assert run(exe, "state", str(whole), str(whole)) == (0, [want]), why
 
 
 @pytest.mark.parametrize(
