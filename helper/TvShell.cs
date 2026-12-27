@@ -727,6 +727,23 @@ static class GameCursor {
     }
 }
 
+// Whether a tray helper is running, by the mutex it holds for as long as it runs. A drill sets a
+// fault for the running helper to undo, so with none it must not start: on 2026-12-26, with the
+// helper switched off by the owner, one left the TV at 1024x768 for 15 seconds and logged an ERROR.
+static class TrayHelper {
+    public const string MutexName = @"Local\TvShellHelper";
+    public const int NoHelper = 6;      // a drill's exit code when it refused for want of a helper
+
+    public static bool Running(string mutexName) {
+        try {
+            Mutex held;
+            if (!Mutex.TryOpenExisting(mutexName, out held)) return false;
+            held.Dispose();
+            return true;
+        } catch (UnauthorizedAccessException) { return true; }   // it exists: an elevated helper's
+    }
+}
+
 // The TV's resolution, when tv.cfg says one (`mode=1280x768`). Windows keeps one layout per set
 // of monitors, and a new set starts from a mode Windows picks: on 2026-12-10 a second desk
 // monitor made a new set, and the plasma came up at 1024x768, which it shows with the right side
@@ -899,8 +916,10 @@ static class TvMode {
     // mode, as a new monitor layout did, and gives the running helper 15 seconds to put back the
     // one tv.cfg wants. 0: the helper did. 1: it did not (the drill then puts it back itself).
     // 3, 4, 5: nothing was drilled - the TV is not in the wanted mode to begin with, tv.cfg wants
-    // no mode or no TV is found, or Windows refused the fault. The TV flickers; run it from the deploy.
-    static int Drill() {
+    // no mode or no TV is found, or Windows refused the fault. 6: no helper is running to undo it, so
+    // nothing was changed. The TV flickers; run it from the deploy.
+    static int Drill(string helperMutex) {
+        if (!TrayHelper.Running(helperMutex)) { Console.WriteLine("no tray helper is running to undo it: nothing drilled"); return TrayHelper.NoHelper; }
         var tv = TvDisplay.Find();
         if (Wanted.IsEmpty || tv == null) { Console.WriteLine("tv.cfg wants no mode, or no TV is found: nothing to drill"); return 4; }
         if (tv.Bounds.Size != Wanted) { Console.WriteLine("the TV is at " + Text(tv.Bounds.Size) + ", not the wanted " + Text(Wanted) + ": nothing to drill"); return 3; }
@@ -938,9 +957,10 @@ static class TvMode {
     // `tv-mode drill-size <wanted WxH> [<listed WxH> ...]`: prints DrillSize as WxH, or "-".
     // `tv-mode alone-first <now WxH> [<listed WxH> ...]`: exits 1 when TvAloneFirst would change
     // the TV alone first, 0 when the whole layout goes first.
-    // `tv-mode drill`: see Drill. Bad arguments exit 254.
+    // `tv-mode drill [<mutex>]`: see Drill; the tests name a mutex of their own in place of the
+    // tray helper's. Bad arguments exit 254.
     public static int Cli(string[] args) {
-        if (args.Length == 2 && args[1] == "drill") return Drill();
+        if ((args.Length == 2 || args.Length == 3) && args[1] == "drill") return Drill(args.Length == 3 ? args[2] : TrayHelper.MutexName);
         if (args.Length >= 3 && args[1] == "alone-first") {
             var now = Parse(args[2]);
             var listed = args.Skip(3).Select(Parse).ToArray();
@@ -1090,8 +1110,10 @@ static class DeskPrimary {
     // TV the primary display, as a bad boot does, and gives the running helper 15 seconds to
     // undo it. 0: the helper did. 1: it did not (the drill then puts the desk back itself).
     // 3, 4, 5: nothing was drilled - the TV is already primary, tv.cfg names no TV among exactly
-    // two displays, or Windows refused the fault. Both displays flicker; run it from the deploy.
-    static int Drill() {
+    // two displays, or Windows refused the fault. 6: no helper is running to undo it, so nothing
+    // was changed. Both displays flicker; run it from the deploy.
+    static int Drill(string helperMutex) {
+        if (!TrayHelper.Running(helperMutex)) { Console.WriteLine("no tray helper is running to undo it: nothing drilled"); return TrayHelper.NoHelper; }
         Screen[] all; string[] ids;
         if (PlanNow(out all, out ids) >= 0) { Console.WriteLine("the TV is already the primary display: nothing to drill"); return 3; }
         int tv = TvDisplay.Wanted.Length > 0 && all.Length == 2 ? TvDisplay.Pick(ids, all.Select(s => s.Primary).ToArray(), TvDisplay.Wanted) : -1;
@@ -1157,9 +1179,10 @@ static class DeskPrimary {
     // `TvShell.exe desk-primary check`: this PC's displays, read only. Prints them and exits 0
     // when the desk is primary (or there is nothing to decide), 3 when the TV is.
     // `TvShell.exe desk-primary`: Ensure's answer (0 nothing to do, 2 switched, 1 could not).
-    // `TvShell.exe desk-primary drill`: see Drill. Anything else exits 254.
+    // `TvShell.exe desk-primary drill [<mutex>]`: see Drill; the tests name a mutex of their own
+    // in place of the tray helper's. Anything else exits 254.
     public static int Cli(string[] args) {
-        if (args.Length == 2 && args[1] == "drill") return Drill();
+        if ((args.Length == 2 || args.Length == 3) && args[1] == "drill") return Drill(args.Length == 3 ? args[2] : TrayHelper.MutexName);
         if (args.Length > 2 || (args.Length == 2 && args[1] != "check")) return 254;
         Console.WriteLine(TvDisplay.List());
         if (args.Length == 2) { Screen[] all; string[] ids; return PlanNow(out all, out ids) >= 0 ? 3 : 0; }
@@ -4705,7 +4728,7 @@ static class Program {
         // start a second tray helper from wherever that exe happens to be.
         if (mode != "") { Cfg.Warn("unknown mode '" + mode + "', nothing started"); return 253; }
         bool created;
-        using (var mtx = new Mutex(true, @"Local\TvShellHelper", out created)) {
+        using (var mtx = new Mutex(true, TrayHelper.MutexName, out created)) {
             if (!created) { Cfg.Log("helper already running, this one exits"); return 0; }
             OwnPriority.Ensure();
             WorkingSetFloor.Ensure();

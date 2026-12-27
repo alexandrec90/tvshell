@@ -20,12 +20,13 @@ from pathlib import Path
 
 import pytest
 
+from tvshell import processes
 from tvshell.tiles import INSTALL_DIR
 
 BAD = 254
 # `tv-mode check` and `tv-mode drill` exit codes (TvMode.Cli).
 RIGHT, WRONG, NO_TV = 0, 3, 4
-DRILL_PASSED, DRILL_NOT_AT_WANTED, DRILL_NOTHING = 0, 3, 4
+DRILL_PASSED, DRILL_NOT_AT_WANTED, DRILL_NOTHING, DRILL_NO_HELPER = 0, 3, 4, 6
 
 # What this module exercises in the helper (tests/test_helper_coverage.py holds it to that).
 # The `local` tests below reach the ones that read and change this PC's real TV.
@@ -47,6 +48,7 @@ COVERS = (
     "TvMode.ViaDisplayConfig",
     "TvMode.ViaDisplaySettings",
     "TvMode.Ensure",
+    "TrayHelper.Running",
 )
 
 
@@ -229,9 +231,19 @@ def test_check_without_a_wanted_mode_passes(exe, tmp_path, cfg):
 
 
 @pytest.mark.ci_e2e
-def test_drill_without_a_wanted_mode_changes_nothing(exe, tmp_path):
+def test_drill_without_a_wanted_mode_changes_nothing(exe, tmp_path, held_mutex):
     copy = beside(exe, tmp_path / "nodrill", "monitor=NOSUCH9\n")
-    assert tv_mode(copy, "drill").returncode == DRILL_NOTHING
+    assert tv_mode(copy, "drill", held_mutex).returncode == DRILL_NOTHING
+
+
+@pytest.mark.ci_e2e
+def test_drill_without_a_running_helper_changes_nothing(exe, tmp_path):
+    # regression: on 2026-12-26, the helper switched off by the owner, the drill below set the
+    # TV to 1024x768 for a helper that was not there, and logged an ERROR 15 seconds later.
+    copy = beside(exe, tmp_path / "nohelper", "monitor=NOSUCH9\nmode=1280x768\n")
+    done = tv_mode(copy, "drill", r"Local\TvShellTestNoSuchHelper")
+    assert done.returncode == DRILL_NO_HELPER, done.stdout
+    assert "no tray helper is running" in done.stdout
 
 
 def installed() -> Path:
@@ -257,7 +269,11 @@ def test_this_pcs_tv_is_at_the_mode_tv_cfg_wants():
 def test_the_running_helper_puts_this_pcs_tv_back_in_its_mode():
     """The fault for real: the TV is put in 1024x768, and the running helper must undo it.
 
-    The TV flickers for a moment, as with the deploy's display drill.
+    The TV flickers for a moment, as with the deploy's display drill. With no helper running
+    (the owner may switch it off; one that should be running is the health check's to report)
+    the drill must refuse, and leave the TV as it is.
     """
+    expected = DRILL_PASSED if processes.running_helpers() else DRILL_NO_HELPER
     done = tv_mode(installed(), "drill")
-    assert done.returncode == DRILL_PASSED, f"the drill answered {done.returncode}: {done.stdout}"
+    assert done.returncode == expected, f"the drill answered {done.returncode}: {done.stdout}"
+    assert tv_mode(installed(), "check").returncode == RIGHT
